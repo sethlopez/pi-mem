@@ -8,14 +8,14 @@
 import { homedir } from "node:os";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Component, fuzzyFilter, getKeybindings, type SettingItem, SettingsList, type SettingsListTheme, SelectList, type SelectListTheme } from "@earendil-works/pi-tui";
-import { MIN_REVIEW_CONTEXT, SETTINGS_KEY } from "./settings.ts";
+import { FOOTER_STYLES, MIN_REVIEW_CONTEXT, SETTINGS_KEY } from "./settings.ts";
 import { defaultValue, readMemoryOverrides, type SettingKey, SETTING_KEYS, writeMemorySetting } from "./settingsfile.ts";
 
 interface Spec {
 	label: string;
 	about: string;
 	/** Choices offered besides the default and the current value. */
-	choices?: number[];
+	choices?: readonly (number | string)[];
 	format?: (n: number) => string;
 }
 
@@ -34,6 +34,7 @@ const SPECS: Record<SettingKey, Spec> = {
 	"reminder.tokens": { label: "Remind after tokens", about: "Notify when unreviewed sessions add up to this many new tokens (cache reads not counted).", choices: [200_000, 500_000, 1_000_000, 2_000_000], format: tokens },
 	"review.tokenBudget": { label: "Review token budget", about: "Input tokens one /mem review run may spend. Sessions left over wait for the next run.", choices: [50_000, 100_000, 200_000, 500_000, 1_000_000], format: tokens },
 	"review.minMessages": { label: "Minimum user messages", about: "User messages a session needs before it counts and is reviewed.", choices: [2, 3, 5, 10] },
+	footer: { label: "Footer style", about: "How the footer status names its counts. labels: pi-mem: 3 sess · 1 flag · 2 pend. icons: pi-mem: ≡ 3  ⚑ 1  ⧗ 2. States such as read-only and off are always words, in parentheses: pi-mem(ro, off): ≡ 3.", choices: FOOTER_STYLES },
 	scopeBudgetBytes: { label: "Prompt budget per scope", about: "Entry text injected per scope (global, project). Entries past it show as index lines. Applies from the next conversation.", choices: [2048, 4096, 8192, 16_384], format: bytes },
 };
 
@@ -153,9 +154,11 @@ export async function settingsMenu(ctx: ExtensionContext, path: string): Promise
 						meaning.get(key)?.set(label(key, value), value);
 						close(label(key, value));
 					});
+			} else if (key === "footer") {
+				for (const v of FOOTER_STYLES) map.set(label(key, v), v);
 			} else {
 				const d = defaultValue(key) as number;
-				const values = new Set([...(SPECS[key].choices ?? []), d]);
+				const values = new Set([...((SPECS[key].choices ?? []) as number[]), d]);
 				if (typeof current === "number") values.add(current);
 				for (const v of [...values].sort((a, b) => a - b)) map.set(label(key, v), v);
 			}

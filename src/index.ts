@@ -25,6 +25,7 @@ import { projectRoot, rootCommit } from "./project.ts";
 import { worktreeOf } from "./promote.ts";
 import { skillDirs } from "./skills.ts";
 import { settingsLines, settingsMenu } from "./settingsmenu.ts";
+import { footerText } from "./footer.ts";
 import { type BranchEntry, INPUT_MARKER, type InputMarker, markerHash } from "./quote.ts";
 import { confirmDisplay } from "./confirm.ts";
 import { appendJsonLine } from "./fsutil.ts";
@@ -229,17 +230,23 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 
 		function updateStatus(ctx: ExtensionContext) {
 			if (!ctx.hasUI) return;
-			const parts: string[] = [];
-			if (counters.sessions > 0) parts.push(`${counters.sessions} ${counters.sessions === 1 ? "session" : "sessions"}`);
-			if (counters.flags > 0) parts.push(`${counters.flags} ${counters.flags === 1 ? "flag" : "flags"}`);
-			if (pendingCount > 0) parts.push(`${pendingCount} pending`);
 			const overflow = built ? built.overflow.global.length + built.overflow.project.length : 0;
-			if (overflow > 0) parts.push(`${overflow} over cap`);
-			if (parseErrors.length > 0) parts.push(`${parseErrors.length} unreadable`);
-			if (store.readOnlyFormat) parts.push("read-only");
-			if (relinkFrom) parts.push("relink?");
-			if (off) parts.push("off");
-			ctx.ui.setStatus(STATUS_KEY, parts.length > 0 ? `memory: ${parts.join(", ")}` : undefined);
+			const text = footerText(settings.footer, {
+				sessions: counters.sessions,
+				flags: counters.flags,
+				pending: pendingCount,
+				overflow,
+				unreadable: parseErrors.length,
+				readOnly: store.readOnlyFormat,
+				relink: relinkFrom !== undefined,
+				off,
+			});
+			ctx.ui.setStatus(STATUS_KEY, text ? muted(ctx, text) : undefined);
+		}
+
+		/** Footer status entries are muted, so they sit quietly beside pi's own status. */
+		function muted(ctx: ExtensionContext, text: string): string {
+			return ctx.ui.theme.fg("muted", text);
 		}
 
 		/** One notification per session when a counter reaches its threshold. Costs no model tokens. */
@@ -717,7 +724,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 					return files.get(dir) ?? [];
 				},
 				signal: abort.signal,
-				progress: (text) => ctx.hasUI && ctx.ui.setStatus(`${STATUS_KEY}-review`, `memory: ${text}`),
+				progress: (text) => ctx.hasUI && ctx.ui.setStatus(`${STATUS_KEY}-review`, muted(ctx, `pi-mem: ${text}`)),
 			});
 			if (ctx.hasUI) ctx.ui.setStatus(`${STATUS_KEY}-review`, undefined);
 			counters = await store.readCounters();
@@ -789,6 +796,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 				settings = readSettings(settingsPath);
 				reminded = false;
 				remind(ctx);
+				updateStatus(ctx);
 				const last = new Map(changes.map((c) => [c.key, c.value]));
 				const notes = [...last].map(([key, value]) => `memory.${key}: ${value === undefined ? "default (key removed)" : JSON.stringify(value)}`);
 				notes.push(`saved to ${settingsPath}`, "the prompt budget applies from the next conversation; the rest apply now");

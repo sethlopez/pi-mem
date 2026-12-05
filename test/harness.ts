@@ -59,6 +59,7 @@ function stubUI(notices: string[], dialogs: { confirms: Array<{ title: string; m
 			notices.push(m);
 		},
 		setStatus: noop,
+		theme: plainTheme,
 		input: async () => dialogs.inputs.shift(),
 		select: async () => undefined,
 		editor: async () => undefined,

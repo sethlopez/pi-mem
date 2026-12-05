@@ -170,6 +170,7 @@ uses, and in place, so a symlinked settings file stays a symlink. The defaults:
 {
   "sethlopez/pi-mem": {
     "scopeBudgetBytes": 4096,
+    "footer": "labels",     // "icons": pi-mem: ≡ 3  ⚑ 1  ⧗ 2 instead of pi-mem: 3 sess · 1 flag · 2 pend
     "reminder": { "sessions": 5, "flags": 10, "tokens": 500000 },
     "review": {
       "model": "anthropic/claude-haiku-4-5", // unset: the current model

@@ -432,7 +432,7 @@ All model-driven upkeep runs in one command, `/mem review`, and only when the us
 
 **Reminder**
 
-The footer shows the project's `counters.json`, for example `memory: 6 sessions, 4 flags, 2 pending, 2 over cap`. Sessions update the counters at `turn_end`, so session start reads one small file. When a threshold is crossed, one notification appears. Defaults: 5 sessions, 10 flags, or 500K session tokens, whichever comes first. The reminder costs zero model tokens.
+The footer shows the project's `counters.json`, for example `pi-mem: 6 sess · 4 flag · 2 pend · 2 over`. Sessions update the counters at `turn_end`, so session start reads one small file. When a threshold is crossed, one notification appears. Defaults: 5 sessions, 10 flags, or 500K session tokens, whichever comes first. The reminder costs zero model tokens.
 
 **Model and settings**
 

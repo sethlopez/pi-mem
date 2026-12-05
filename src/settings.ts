@@ -23,14 +23,21 @@ export interface ReviewSettings {
 	minMessages: number;
 }
 
+/** How the footer status names each count: short words, or one-column symbols. */
+export type FooterStyle = "labels" | "icons";
+
+export const FOOTER_STYLES: FooterStyle[] = ["labels", "icons"];
+
 export interface Settings {
 	scopeBudgetBytes: number;
+	footer: FooterStyle;
 	reminder: ReminderThresholds;
 	review: ReviewSettings;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
 	scopeBudgetBytes: DEFAULT_SCOPE_BUDGET_BYTES,
+	footer: "labels",
 	reminder: { sessions: 5, flags: 10, tokens: 500_000 },
 	review: { autoApply: true, tokenBudget: 200_000, minMessages: 3 },
 };
@@ -45,6 +52,7 @@ function positive(value: unknown, fallback: number, min = 1): number {
 
 interface RawMemorySettings {
 	scopeBudgetBytes?: unknown;
+	footer?: unknown;
 	reminder?: { sessions?: unknown; flags?: unknown; tokens?: unknown };
 	review?: { model?: unknown; autoApply?: unknown; tokenBudget?: unknown; minMessages?: unknown };
 }
@@ -60,6 +68,7 @@ export function readSettings(path: string): Settings {
 	const model = typeof raw.review?.model === "string" && raw.review.model.includes("/") ? raw.review.model : undefined;
 	return {
 		scopeBudgetBytes: positive(raw.scopeBudgetBytes, d.scopeBudgetBytes, 256),
+		footer: FOOTER_STYLES.includes(raw.footer as FooterStyle) ? (raw.footer as FooterStyle) : d.footer,
 		reminder: {
 			sessions: positive(raw.reminder?.sessions, d.reminder.sessions),
 			flags: positive(raw.reminder?.flags, d.reminder.flags),
