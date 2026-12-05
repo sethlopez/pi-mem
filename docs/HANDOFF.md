@@ -1,0 +1,182 @@
+# Handoff: pi-mem
+
+Status as of 2026-12-04. Phase 1 of 5 is built and committed. This file covers the state of the
+work, what was learned about pi, the decisions made with the user, and the remaining phases.
+
+- Design: `docs/design-plan.md`, a copy of the user's plan. It is the source of truth except
+  where this file records a decision.
+- Usage: `README.md`.
+- Verify: `npm run check`, which runs typecheck and every test. 43 tests pass.
+
+## Rules for whoever continues
+
+- Pi is 1.8.0. The dev dependencies pin `@earendil-works/*` to 1.8.0. When pi updates, bump
+  those dependencies and rerun `npm run check` before trusting anything below.
+- The package loads through `"~/projects/pi-mem"` in `packages` in
+  `~/dotfiles/pi/dot-pi/agent/settings.json`. That file is a symlink into the dotfiles repo.
+  Edit and commit it there, and follow `~/dotfiles/AGENTS.md`.
+- Memory lives in `~/.pi/agent/memory/`. Never write there in tests. Tests pass a temp `root`
+  to `createMemoryExtension()`.
+- Every phase ends with its exit check from the design plan, run as an automated test where
+  possible.
+
+## Decisions made with the user
+
+1. **No 1,000-run A/B test.** The user cannot afford it. Phase 3 becomes:
+   - Ship arm A, the design as written. Do not build switching code for arms B through E.
+   - Run a pilot of about 5 scenarios on the user's local omlx model (`omlx/Qwen3.8-27B-oQ4e-mtp`
+     in settings). It checks only that delivery works mechanically, for example that
+     path-scoped entries arrive in tool results. Do not read compliance numbers from it.
+   - Watch citations in real use. If they prove unreliable, switch to the plan's fallback:
+     renewal from restatements, the review, and the digest's expiring list, with reminder
+     thresholds lowered to 3 sessions.
+   - Optional later: arms A and C only, on Haiku, at 10 scenarios × 3 runs.
+2. **Headless sessions cannot write.** In print and json mode, `remember`, `forget`, and
+   `restore` refuse, and `recall` still works. Sub-agents run headless:
+   `@tintinweb/pi-subagents` binds extensions with no mode, which is `print`. Their task prompt
+   arrives as an `interactive` input the parent model wrote, so the quote check alone would
+   accept it. RPC mode can still write.
+3. **Close matches take two calls.** When an entry is similar (word-set similarity of 0.5 or
+   more), `remember` saves nothing and lists the matches. The model calls again with
+   `renews: <slug>` or `distinct: true`.
+4. **Format additions:** a `title` field (needed for index lines), `pendingReason`, and an `h`
+   unit for `until`.
+5. **The source lives in a separate repo** at `~/projects/pi-mem`, not in dotfiles, because it
+   needs `node_modules`.
+
+## Pi facts verified on 1.8.0
+
+These were tested in `test/e2e.test.ts` or in throwaway spikes.
+
+- **Prompt injection:** set `event.systemPromptOptions.sections.memory` in `before_agent_start`.
+  Never return `systemPrompt`: that forces a full prompt replacement. An unchanged section is
+  sent once and never patched. A changed one is appended as a system message.
+- **Session start:** `session_start` reasons are `startup`, `new`, `resume`, `reload`, and
+  `fork`. Entries from `pi.appendEntry` made during `session_start` persist, survive resume,
+  and are copied into forks. A fork's header has `parentSession`.
+- **Typed input:** the `input` event gives `source` as `interactive`, `rpc`, or `extension`. The
+  extension records each input as a `pi-mem/input` custom entry with a hash of the text.
+  `verifyQuote` accepts only user messages that follow such a marker. This is how messages the
+  user typed are told apart from `sendUserMessage` text and from expanded templates.
+- **Persistence order:** pi runs extension `message_end` handlers before it saves the message,
+  so the message's entry ID is not available there. `turn_end` has `messageEntryId`. Phase 2's
+  citation scan needs the ID, so read it in `turn_end`.
+- **Context files:** editing `AGENTS.md` mid-session does not change the prompt. `/reload` does,
+  through pi's own `project_context` patch. That is outside this extension's control.
+- **Session data:** `getBranch()` returns the leaf-to-root path. The session header holds
+  `cwd`. Entry IDs are 8-character hex strings and session IDs are UUIDs.
+- **UI context:** pi copies its own properties, so a test stub must be a plain object, not a
+  Proxy. See `test/harness.ts`.
+- **Schemas:** `StringEnum` from `@earendil-works/pi-ai` returns a pi-schema type that TypeBox
+  reads as `unknown`. Use the local `stringEnum()` in `src/index.ts`.
+- **Fake model:** `fauxProvider()` from `@earendil-works/pi-ai`, then
+  `services.modelRuntime.registerNativeProvider(faux.provider)` and
+  `setRuntimeApiKey("faux", "x")`. See `test/harness.ts`.
+- **One-off model calls**, for phase 5: `ctx.modelRegistry.complete(model, context)` is
+  documented but not yet tried.
+- **Tool results**, for phase 3: `tool_result` handlers can patch `content`. This is documented
+  but not yet tried. `session_tree` and `session_compact` exist for rebuilding the delivered set.
+
+## Code map
+
+| File | Holds |
+| --- | --- |
+| `src/index.ts` | Extension wiring: lifecycle, block storage, `tool_call` guard, the four tools, `/memory` |
+| `src/ops.ts` | `remember`, `forget`, `restore`, `recall`, and `maintain`, returning model text and display data |
+| `src/store.ts` | Paths, entry and archive loading, `format.json`, `meta.json`, scope locks |
+| `src/entry.ts` | Entry parsing, serializing, and comment-preserving updates; slugs; hashes |
+| `src/quote.ts` | Quote verification, typed-input markers, pending rules |
+| `src/block.ts` | Block text, budget order, overflow |
+| `src/safety.ts` | Checks for secrets, invisible characters, injection, and overlap with context files |
+| `src/time.ts` | `until` parsing, renewal math, formatting |
+| `src/project.ts` | Project root and ID, root commit |
+| `src/fsutil.ts` | Atomic writes, `O_EXCL` locks with stale-lock breaking, JSONL |
+| `test/harness.ts` | Real in-process pi sessions with the fake model |
+
+## Phase 1 gaps
+
+Fix these before or alongside phase 2.
+
+- **Uncommitted edit:** `src/index.ts` has an edit that is not from the phase 1 session. It
+  makes `/memory show` print usage when no slug is given. Review it, then commit or drop it.
+- **Path-scoped entries:** they currently appear only as index lines, so their text is reachable
+  only through `recall` until phase 3 adds delivery through tool results.
+- **Not yet checked in a real session:**
+  - the tool renders, `/memory` output, and the footer in the real TUI;
+  - real cache-read token numbers from Anthropic. The tests prove the requests are identical,
+    which is what caching needs, but they do not measure cache hits.
+- **Missing pieces:**
+  - `events.jsonl` holds only `seen` events. Citation and renewal events come in phase 2.
+  - Migrations: only format 1 exists. A newer `format.json` makes the store read-only.
+  - `meta.json` is written, but `/memory relink` and the footer offer for it are phase 5.
+  - `/memory off` and `/memory arm` are not built. Drop `arm` (decision 1).
+- **Retry path:** when `forget` loses a race, it retries with manual evidence instead of the
+  quote. This is harmless but loses the quote.
+
+## Remaining phases
+
+### Phase 2: citation and renewal
+
+- **Preamble:** add the citation rule. Cite an entry the model acts on as `[mem: <slug>]`, in
+  chat replies only, never in code, commits, PR text, or tool arguments. The preamble is in
+  `src/block.ts`. Changing it changes every new block, which is fine.
+- **Scan:** in `turn_end`, read `event.message`. If it is an assistant message whose
+  `stopReason` is not `aborted` or `error`, scan only its `type: "text"` blocks with
+  `/\[mem: ([a-z0-9-]+)\]/g`. Keep slugs that are in the block (`built.slugs`) or on disk, and
+  ignore the rest.
+- **Events:** append `{type:"cite", slug, at, session, message: messageEntryId}` to that scope's
+  `events.jsonl`. Skip in headless modes and when `/memory off` is set.
+- **Folding:** in `maintain()`, under the lock, fold new cite events into frontmatter before the
+  expiry step. Track how far folding got, for example with a byte offset in
+  `counters.json` or a `folded` file per scope. Never rewrite `events.jsonl`, which other
+  sessions append to.
+- **Rate limit:** a citation renews only when at least half the current window has passed since
+  `lastRenewed`, and when no renewal happened earlier the same local calendar day. Use
+  `renew()` in `src/time.ts` for the math. Entries with `renewable: false` never move.
+- **`/memory renew <slug>`:** one step with no rate limit. For a fixed entry, ask for a new end
+  with `ctx.ui.input`, as `restore` does.
+- **Exit test:** a cited entry's `expires` moves by the right window at the next fresh block,
+  and four citations in one day renew it once. Add it to `test/e2e.test.ts` with fake-model
+  replies that contain `[mem: x]`.
+
+### Phase 3: delivery and the pilot (reduced, see decision 1)
+
+- **Path-scoped delivery:** in a `tool_result` handler for `read`, `edit`, and `write` (match
+  `event.input.path`) and for `bash` (match command tokens against each glob or its directory
+  part), append the entry's full text to the result's `content`. Pi ships `minimatch`, but add
+  it as a dependency rather than relying on pi's copy.
+- **Delivered set:** deliver each entry once per branch. Rebuild the set from the active branch
+  on `session_tree` and clear it on `session_compact`. Store deliveries as custom entries so
+  the branch walk finds them.
+- **Pilot:** scenario directories, each with a repo, seeded memory, a prompt, and
+  `expected.json`, plus a bash runner using `pi --mode json`. Honor a test memory root only
+  behind a CLI flag registered with `pi.registerFlag`. The env var alone must not be enough,
+  so a repo's `.envrc` cannot redirect memory.
+
+### Phase 4: records, transcripts, flags
+
+- **New tools:** `record` and `flag`.
+- **`sessions.jsonl`:** written at `session_start`. Mark a session as a sub-agent when it is
+  headless (`ctx.mode !== "tui" && ctx.mode !== "rpc"`).
+- **`counters.json`:** updated at `turn_end` under a short lock. It feeds the footer.
+- **Transcript search** in `recall`: stream JSONL files line by line, stop at 50 hits or 2
+  seconds, label hits from abandoned branches, and support `around` and `include_tools`. Build
+  a BM25 index past 50 MB.
+- **`/memory off`:** a custom entry marking the session.
+
+### Phase 5: review
+
+Everything in the design's Review section: the journal and backups, `/memory undo-review`,
+the digest UI, promotions as uncommitted edits, private skills through `resources_discover`,
+`/memory relink`, and `review.*` settings. Model calls go through `ctx.modelRegistry.complete`,
+which should be verified first.
+
+## Testing approach
+
+- `test/units.test.ts` covers pure logic.
+- `test/ops.test.ts` covers the store, including two-session concurrency.
+- `test/e2e.test.ts` drives real pi sessions. Queue model turns with `h.respond(...)`: a
+  string is a text reply, and `{tool, args}` is a tool call. Inspect `h.requests` to see
+  exactly what pi sent. `memorySection()` replays system messages to get the current block.
+- Debug in a test file, not in `/tmp`, so imports resolve: write `test/dbg.ts`, run
+  `node test/dbg.ts`, then delete it.
