@@ -37,6 +37,13 @@ export interface Harness {
 	dispose(): Promise<void>;
 }
 
+// SAFETY: the test drives only render and handleInput, and the factory reads only these members.
+// biome-ignore lint/suspicious/noExplicitAny: a structural stand-in for pi's TUI, theme, and keybindings.
+type CustomFactory = (tui: any, theme: any, keybindings: any, done: (v: unknown) => void) => { render(width: number): string[]; handleInput(data: string): void };
+
+/** Theme stand-in: no colors, so rendered text is plain. */
+const plainTheme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t, italic: (t: string) => t };
+
 function stubUI(notices: string[], dialogs: { confirms: Array<{ title: string; message: string }>; answer(): boolean }): ExtensionUIContext {
 	const noop = () => {};
 	const ui = {
@@ -51,6 +58,17 @@ function stubUI(notices: string[], dialogs: { confirms: Array<{ title: string; m
 			dialogs.confirms.push({ title, message });
 			return dialogs.answer();
 		},
+		// Drives a custom component like a user: render once to record what it shows, then press keys.
+		// Answers with "y" or "n", which the memory dialogs accept.
+		custom: async (factory: CustomFactory) =>
+			new Promise((resolve) => {
+				const keybindings = { matches: () => false };
+				const tui = { requestRender: () => {} };
+				const component = factory(tui, plainTheme, keybindings, resolve);
+				const lines = component.render(80).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "").trimEnd());
+				dialogs.confirms.push({ title: lines.find((l: string) => /\S/.test(l) && !/^─+$/.test(l)) ?? "", message: lines.join("\n") });
+				component.handleInput(dialogs.answer() ? "y" : "n");
+			}),
 		getToolsExpanded: () => false,
 	};
 	// SAFETY: pi copies the UI context's own properties, so every method the extension calls must be

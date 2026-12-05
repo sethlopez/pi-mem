@@ -412,8 +412,10 @@ describe("forget confirmation", () => {
 			h.respond({ tool: "forget", args: { slug: "migration-style", quote: "Keep the change minimal." } }, "ok");
 			await h.runtime.session.prompt(unrelated);
 			assert.equal(h.confirms.length, 1);
-			assert.match(h.confirms[0]!.title, /Forget global memory "migration-style"/);
-			assert.match(h.confirms[0]!.message, /Never edit an existing migration[\s\S]*"Keep the change minimal\."/);
+			// Laid out like the transcript notices: glyph and headline, the body, then dim notes.
+			assert.equal(h.confirms[0]!.title.trim(), "◇ forget global memory? · migration-style");
+			assert.match(h.confirms[0]!.message, /◇ forget global memory\? · migration-style\n {3}Never edit an existing migration\.\n {3}the model cites your words: "Keep the change minimal\."\n {3}moves to the archive/);
+			assert.match(h.confirms[0]!.message, /→ Yes\n {3}No/);
 			const r = lastResult(h);
 			assert.ok(r.error);
 			assert.match(r.text, /declined/);

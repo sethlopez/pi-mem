@@ -22,6 +22,7 @@ import { type Entry, KINDS, type ParseError, type Scope } from "./entry.ts";
 import { citedSlugs, forget, logCitations, type MemoryDisplay, maintain, type OpResult, recall, remember, renewEntry, restore, type SessionInfo } from "./ops.ts";
 import { projectRoot, rootCommit } from "./project.ts";
 import { type BranchEntry, INPUT_MARKER, type InputMarker, markerHash } from "./quote.ts";
+import { confirmDisplay } from "./confirm.ts";
 import { renderDisplay } from "./render.ts";
 import { DEFAULT_ROOT, projectIdFor, Store, writeMeta } from "./store.ts";
 
@@ -362,10 +363,16 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 				// The model asked; the user decides. Without a dialog there is no one to ask, so nothing changes.
 				if (!ctx.hasUI) return textResult({ ok: false, text: "Not forgotten: no one is here to confirm. Ask the user to run /memory forget.", display: { glyph: "◇", tone: "warning", headline: "memory not changed · no confirmation possible" } });
 				const confirm = (entry: Entry, quote: string) =>
-					ctx.ui.confirm(
-						`Forget ${entry.scope} memory "${entry.slug}"?`,
-						`${entry.body.trim()}\n\nThe model wants to archive this, citing your words:\n"${quote}"\n\nIt moves to the archive. /memory restore ${entry.slug} brings it back.`,
-						{ signal },
+					confirmDisplay(
+						ctx,
+						{
+							glyph: "◇",
+							tone: "warning",
+							headline: `forget ${entry.scope} memory? · ${entry.slug}`,
+							body: entry.body.trim(),
+							notes: [`the model cites your words: "${quote}"`, `moves to the archive · /memory restore ${entry.slug} brings it back`],
+						},
+						signal,
 					);
 				return textResult(await forget(store, sessionInfo(ctx), params, now(), confirm));
 			},

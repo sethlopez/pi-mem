@@ -73,7 +73,8 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
   `cwd`. Entry IDs are 8-character hex strings and session IDs are UUIDs.
 - **UI context:** pi copies its own properties, so a test stub must be a plain object, not a
   Proxy. See `test/harness.ts`. Set `h.confirmAnswer` to answer `confirm` dialogs, and read
-  `h.confirms` to see them.
+  `h.confirms` to see them. The stub's `custom()` renders the component once without colors
+  (recorded in `h.confirms`) and answers by pressing `y` or `n`.
 - **Schemas:** `StringEnum` from `@earendil-works/pi-ai` returns a pi-schema type that TypeBox
   reads as `unknown`. Use the local `stringEnum()` in `src/index.ts`.
 - **Fake model:** `fauxProvider()` from `@earendil-works/pi-ai`, then
@@ -106,6 +107,7 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 | `src/quote.ts` | Quote verification, typed-input markers, pending rules |
 | `src/block.ts` | Block text, budget order, overflow |
 | `src/deliver.ts` | Path-scoped delivery: glob and bash matching, delivery text, delivered set from the branch |
+| `src/confirm.ts` | Yes/no dialog styled like the transcript notices |
 | `src/safety.ts` | Checks for secrets, invisible characters, injection, and overlap with context files |
 | `src/time.ts` | `until` parsing, renewal math, formatting |
 | `src/project.ts` | Project root and ID, root commit |
@@ -182,7 +184,12 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 - **`forget` asks the user (decision 6).** In one Qwen run, the model followed `migration-style`,
   then called `forget` on it, quoting "Keep the change minimal." from the task prompt. The quote
   check alone would have passed in the TUI. Now the `forget` tool asks with `ctx.ui.confirm` after
-  the quote passes, showing the entry and the quote. Declining returns an error that tells the
+  the quote passes, showing the entry and the quote. In the TUI the dialog is `confirmDisplay()`
+  (`src/confirm.ts`), a `ctx.ui.custom` component that draws a `MemoryDisplay` with
+  `renderDisplay()`, so it looks like the transcript notices. Pi's `confirm()` draws title and
+  message in accent bold. RPC falls back to `ctx.ui.confirm`. Keys: arrows and enter, `y`/`n`,
+  escape answers no. Build it with the injected `theme`: pi's `DynamicBorder` and `keyHint` read a
+  global theme that is unset outside the TUI and throw "Theme not initialized". Declining returns an error that tells the
   model to keep following the entry. With no UI it refuses. `/memory forget` does not ask: the user
   typed it. The tool description also says the quote must be the user asking to drop the entry,
   not a conflict with a task.
