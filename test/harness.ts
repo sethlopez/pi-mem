@@ -34,6 +34,10 @@ export interface Harness {
 	confirms: Array<{ title: string; message: string }>;
 	/** What the next confirm dialogs answer. Defaults to false. */
 	confirmAnswer: boolean;
+	/** Keys the next custom dialogs receive, one array per dialog. Without one, a dialog gets y or n, then escape. */
+	customKeys: string[][];
+	/** Answers for the next input dialogs, in order. */
+	inputs: string[];
 	/** Queue the next model responses. A string is a text reply; an object is one tool call. */
 	respond(...steps: Array<Step>): void;
 	bind(mode?: "tui" | "print"): Promise<void>;
@@ -47,14 +51,14 @@ type CustomFactory = (tui: any, theme: any, keybindings: any, done: (v: unknown)
 /** Theme stand-in: no colors, so rendered text is plain. */
 const plainTheme = { fg: (_c: string, t: string) => t, bg: (_c: string, t: string) => t, bold: (t: string) => t, italic: (t: string) => t };
 
-function stubUI(notices: string[], dialogs: { confirms: Array<{ title: string; message: string }>; answer(): boolean }): ExtensionUIContext {
+function stubUI(notices: string[], dialogs: { confirms: Array<{ title: string; message: string }>; answer(): boolean; keys(): string[] | undefined; inputs: string[] }): ExtensionUIContext {
 	const noop = () => {};
 	const ui = {
 		notify: (m: string) => {
 			notices.push(m);
 		},
 		setStatus: noop,
-		input: async () => undefined,
+		input: async () => dialogs.inputs.shift(),
 		select: async () => undefined,
 		editor: async () => undefined,
 		confirm: async (title: string, message: string) => {
@@ -70,7 +74,9 @@ function stubUI(notices: string[], dialogs: { confirms: Array<{ title: string; m
 				const component = factory(tui, plainTheme, keybindings, resolve);
 				const lines = component.render(80).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "").trimEnd());
 				dialogs.confirms.push({ title: lines.find((l: string) => /\S/.test(l) && !/^─+$/.test(l)) ?? "", message: lines.join("\n") });
-				component.handleInput(dialogs.answer() ? "y" : "n");
+				for (const key of dialogs.keys() ?? [dialogs.answer() ? "y" : "n"]) component.handleInput(key);
+				// A dialog still open after its keys is cancelled, so a test never hangs.
+				component.handleInput("\u001b");
 			}),
 		getToolsExpanded: () => false,
 	};
@@ -127,6 +133,8 @@ export async function createHarness(opts: { contextFile?: string; now?: () => Da
 		notices,
 		confirms,
 		confirmAnswer: false,
+		customKeys: [],
+		inputs: [],
 		respond(...steps) {
 			for (const step of steps) {
 				queue.push((request) => {
@@ -136,7 +144,7 @@ export async function createHarness(opts: { contextFile?: string; now?: () => Da
 			}
 		},
 		async bind(mode = "tui") {
-			await runtime.session.bindExtensions(mode === "tui" ? { uiContext: stubUI(notices, { confirms, answer: () => harness.confirmAnswer }), mode } : {});
+			await runtime.session.bindExtensions(mode === "tui" ? { uiContext: stubUI(notices, { confirms, answer: () => harness.confirmAnswer, keys: () => harness.customKeys.shift(), inputs: harness.inputs }), mode } : {});
 		},
 		async dispose() {
 			await runtime.dispose();

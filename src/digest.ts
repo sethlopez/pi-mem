@@ -1,8 +1,10 @@
 /**
- * What a review run shows. In phase 5b this is a summary: every change with its evidence, what was
- * held for the user, and what was skipped and why. The selectable digest comes in phase 5c.
+ * What a review run shows: every change with its evidence, what was held for the user, and what was
+ * skipped and why. Also the digest's item text and its summary after the user chooses.
  */
 
+import type { ApplyDigestResult, DigestItem } from "./digestitems.ts";
+import { evidenceSummary, SNOOZE_DAYS } from "./digestitems.ts";
 import type { MemoryDisplay } from "./ops.ts";
 import type { AppliedChange, ReviewResult, UndoResult } from "./review.ts";
 import type { Store } from "./store.ts";
@@ -74,4 +76,76 @@ export function undoDisplay(result: UndoResult, store: Store): MemoryDisplay {
 		notes: [...result.restored.map((p) => store.displayPath(p)), `${result.sessions} ${result.sessions === 1 ? "session" : "sessions"} back in the review queue`],
 		open: true,
 	};
+}
+
+const KIND_LABEL: Record<DigestItem["kind"], string> = {
+	pending: "held for you",
+	mismatch: "source message changed",
+	renewal: "renew?",
+	expiring: "ends soon",
+};
+
+/** What selecting an item does, for the dialog's hint. */
+export const SELECT_MEANS: Record<DigestItem["kind"], string> = {
+	pending: "activate it",
+	mismatch: "keep it as is and stop asking",
+	renewal: "renew it",
+	expiring: "renew it",
+};
+
+/** One digest item: a headline and its evidence lines. Every item shows where it came from. */
+export function digestItemLines(item: DigestItem): { headline: string; lines: string[] } {
+	const e = item.entry;
+	const headline = `${KIND_LABEL[item.kind]} · ${e.scope} ${e.slug}`;
+	const lines = [oneLine(e.body, 200)];
+	const { sessions, restatements } = evidenceSummary(e);
+	const first = e.evidence.find((ev) => ev.via !== "manual");
+	const said = first ? `you said: "${oneLine(first.quote, 160)}" (session ${first.session?.slice(0, 8) ?? "?"}, ${shortDate(first.at)})` : undefined;
+	const origin = e.handWritten ? "written by hand, no evidence" : `evidence: ${sessions.length} ${sessions.length === 1 ? "session" : "sessions"}, ${restatements} ${restatements === 1 ? "restatement" : "restatements"}`;
+	switch (item.kind) {
+		case "pending":
+			if (said) lines.push(said);
+			lines.push(`held: ${e.pendingReason ?? "needs your confirmation"}`);
+			break;
+		case "mismatch": {
+			const ev = item.mismatch?.evidence;
+			lines.push(`quote: "${oneLine(ev?.quote ?? "", 160)}" (session ${ev?.session?.slice(0, 8) ?? "?"}, ${shortDate(ev?.at)})`);
+			lines.push(item.mismatch?.now === undefined ? `message ${ev?.message} is no longer in that session file` : `message ${ev?.message} now reads: "${oneLine(item.mismatch.now, 160)}"`);
+			break;
+		}
+		case "renewal":
+			lines.push(`relied on in session ${item.held?.session.slice(0, 8) ?? "?"}, ${shortDate(item.held?.at)}${item.held?.why ? `: ${oneLine(item.held.why, 160)}` : ""}`);
+			lines.push(`ends ${shortDate(e.expires)} · renewal ${e.renewals} so far`);
+			break;
+		case "expiring":
+			lines.push(`${e.renewable ? "ends" : "fixed end"} ${shortDate(e.expires)}${e.renewable ? "" : " · renewing asks for a new end"}`);
+			if (said) lines.push(said);
+			break;
+	}
+	lines.push(origin);
+	return { headline, lines };
+}
+
+/** The digest as plain notes, for print, json, and rpc mode, where nothing is selectable. */
+export function digestListDisplay(items: DigestItem[]): MemoryDisplay {
+	if (items.length === 0) return { glyph: "○", tone: "dim", headline: "memory digest · nothing needs you", open: true };
+	const notes: string[] = [];
+	for (const item of items) {
+		const { headline, lines } = digestItemLines(item);
+		notes.push(headline, ...lines.map((l) => `    ${l}`));
+	}
+	notes.push("the digest is interactive only: run /memory digest in the TUI to choose");
+	return { glyph: "◇", tone: "warning", headline: `memory digest · ${items.length} ${items.length === 1 ? "item" : "items"}`, notes, open: true };
+}
+
+/** The summary after the user chose. */
+export function digestResultDisplay(result: ApplyDigestResult): MemoryDisplay {
+	if (!result.ok) return { glyph: "◇", tone: "warning", headline: "memory digest not applied", notes: [result.reason ?? ""], open: true };
+	const verbs: Record<string, string> = { accepted: "activated", renewed: "renewed", kept: "kept", snoozed: `snoozed ${SNOOZE_DAYS} days`, dropped: "dropped", expires: "left to expire", skipped: "skipped" };
+	const notes = result.outcomes.map((o) => `${verbs[o.result]} · ${o.item.entry.scope} ${o.item.entry.slug}${o.note ? ` (${o.note})` : ""}`);
+	if (result.run) notes.push("/memory undo-review reverses these changes");
+	const counts = new Map<string, number>();
+	for (const o of result.outcomes) counts.set(verbs[o.result] as string, (counts.get(verbs[o.result] as string) ?? 0) + 1);
+	const head = [...counts].map(([v, n]) => `${n} ${v}`).join(", ") || "no changes";
+	return { glyph: "◆", tone: "accent", headline: `memory digest · ${head}`, notes, open: true };
 }

@@ -6,7 +6,7 @@
 
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
-import type { BranchEntry } from "./quote.ts";
+import { type BranchEntry, messageText } from "./quote.ts";
 
 export interface SessionHeader {
 	id: string;
@@ -33,6 +33,35 @@ interface RawLine extends Partial<BranchEntry> {
 	cwd?: string;
 	parentSession?: string;
 	message?: BranchEntry["message"] & { usage?: { input?: number; output?: number; cacheWrite?: number } };
+}
+
+/**
+ * The text of the named messages anywhere in a session file, on any branch. Undefined when the file
+ * is gone or unreadable. A message missing from the map is not in the file.
+ */
+export async function messageTexts(file: string, ids: ReadonlySet<string>): Promise<Map<string, string> | undefined> {
+	const out = new Map<string, string>();
+	const stream = createReadStream(file, { encoding: "utf8" });
+	const lines = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
+	try {
+		for await (const line of lines) {
+			// Cheap filter before parsing: pi writes the entry ID near the start of each line.
+			const id = /"id":"([^"]+)"/.exec(line.slice(0, 200))?.[1];
+			if (!id || !ids.has(id) || out.has(id)) continue;
+			try {
+				const raw = JSON.parse(line) as RawLine;
+				if (raw.type === "message" && raw.message) out.set(id, messageText(raw.message.content));
+			} catch {
+				// A torn line.
+			}
+		}
+	} catch {
+		return undefined;
+	} finally {
+		lines.close();
+		stream.destroy();
+	}
+	return out;
 }
 
 export async function loadSession(file: string): Promise<LoadedSession | undefined> {

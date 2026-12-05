@@ -28,7 +28,9 @@ import { appendJsonLine } from "./fsutil.ts";
 import { renderDisplay } from "./render.ts";
 import { type Counters, DEFAULT_ROOT, EMPTY_COUNTERS, projectIdFor, type SessionLine, Store, writeMeta } from "./store.ts";
 import { type AskModel, COUNTED_ENTRY_TYPE, runReview, undoReview } from "./review.ts";
-import { reviewDisplay, undoDisplay } from "./digest.ts";
+import { digestItemLines, digestListDisplay, digestResultDisplay, reviewDisplay, SELECT_MEANS, undoDisplay } from "./digest.ts";
+import { applyDigest, collectDigest, SNOOZE_DAYS } from "./digestitems.ts";
+import { selectMany } from "./select.ts";
 import { relink, relinkCandidate } from "./relink.ts";
 import { findReviewModel, MIN_REVIEW_CONTEXT, readSettings, reachedThresholds, type Settings } from "./settings.ts";
 
@@ -676,8 +678,33 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			return reviewDisplay(result, store, `${model.provider}/${model.id}`, small);
 		}
 
+		/**
+		 * The digest: what needs the user. In the TUI it is a multi-select; elsewhere a list. Returns
+		 * undefined when nothing needs the user and `quiet` is set, so a review shows only its summary.
+		 */
+		async function digest(ctx: ExtensionContext, quiet: boolean): Promise<MemoryDisplay | undefined> {
+			if (!store.projectId) return { glyph: "○", tone: "dim", headline: "memory digest · no project here", open: true };
+			const items = await collectDigest(store, now());
+			if (items.length === 0) return quiet ? undefined : digestListDisplay(items);
+			if (ctx.mode !== "tui" || !ctx.hasUI) return digestListDisplay(items);
+			const choices = items.map((item) => ({ key: item.key, ...digestItemLines(item), means: SELECT_MEANS[item.kind] }));
+			const notes = [`select to accept or renew · unselected items wait ${SNOOZE_DAYS} days · unselected renewals are dropped · entries ending soon simply expire`];
+			const selected = await selectMany(ctx, `memory digest · ${items.length} ${items.length === 1 ? "item" : "items"}`, notes, choices);
+			if (!selected) return { glyph: "○", tone: "dim", headline: "memory digest cancelled · nothing changed", open: true };
+			const result = await applyDigest(store, items, selected, {
+				now: now(),
+				askUntil: (entry) => ctx.ui.input(`New end for ${entry.slug}`, "3d, friday, 2026-12-18, or permanent"),
+			});
+			return digestResultDisplay(result);
+		}
+
 		registerCommands(pi, {
-			review,
+			review: async (ctx) => {
+				const summary = await review(ctx);
+				const after = summary.headline.startsWith("memory review not run") ? undefined : await digest(ctx, true);
+				return after ? [summary, after] : [summary];
+			},
+			digest: (ctx) => digest(ctx, false),
 			undoReview: async () => {
 				const r = await undoReview(store, now());
 				counters = await store.readCounters();
@@ -714,7 +741,8 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 }
 
 interface CommandDeps {
-	review(ctx: ExtensionContext): Promise<MemoryDisplay>;
+	review(ctx: ExtensionContext): Promise<MemoryDisplay[]>;
+	digest(ctx: ExtensionContext): Promise<MemoryDisplay | undefined>;
 	undoReview(ctx: ExtensionContext): Promise<MemoryDisplay>;
 	relink(ctx: ExtensionContext, oldPath: string): Promise<MemoryDisplay>;
 	setOff(ctx: ExtensionContext, value: boolean): Promise<MemoryDisplay>;
@@ -728,9 +756,9 @@ interface CommandDeps {
 	refresh(ctx: ExtensionContext): Promise<void>;
 }
 
-const SUBCOMMANDS = ["review", "undo-review", "list", "show", "renew", "forget", "restore", "relink", "off", "on"] as const;
+const SUBCOMMANDS = ["review", "digest", "undo-review", "list", "show", "renew", "forget", "restore", "relink", "off", "on"] as const;
 /** Subcommands that take no slug argument. */
-const BARE = new Set(["review", "undo-review", "off", "on"]);
+const BARE = new Set(["review", "digest", "undo-review", "off", "on"]);
 
 function describeEnd(entry: Entry): string {
 	if (!entry.expires) return "permanent";
@@ -740,7 +768,7 @@ function describeEnd(entry: Entry): string {
 
 function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 	pi.registerCommand("memory", {
-		description: "Memory status. Also: review, undo-review, list [global|project], show <slug>, renew <slug>, forget <slug>, restore <slug> [version], relink <old-path>, off, on",
+		description: "Memory status. Also: review, digest, undo-review, list [global|project], show <slug>, renew <slug>, forget <slug>, restore <slug> [version], relink <old-path>, off, on",
 		getArgumentCompletions: async (prefix) => {
 			const [sub, rest] = prefix.split(/\s+/, 2);
 			if (rest === undefined || BARE.has(sub ?? "") || sub === "relink") {
@@ -865,7 +893,14 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 				}
 				case "review": {
 					if (ctx.hasUI) ctx.ui.notify("Memory review started. It reads past sessions with model calls outside this conversation.", "info");
-					deps.show(ctx, await deps.review(ctx));
+					for (const d of await deps.review(ctx)) deps.show(ctx, d);
+					await deps.refresh(ctx);
+					return;
+				}
+				case "digest": {
+					const d = await deps.digest(ctx);
+					if (d) deps.show(ctx, d);
+					await deps.refresh(ctx);
 					return;
 				}
 				case "undo-review":

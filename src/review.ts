@@ -225,7 +225,7 @@ export function parseProposals(reply: string): Proposals {
 // The journal
 
 type JournalLine =
-	| { type: "start"; run: string; at: string; mode: ReviewMode }
+	| { type: "start"; run: string; at: string; mode: ReviewMode | "digest" }
 	| { type: "proposals"; session: string; proposals: Proposals; base?: string; tokens: number }
 	/** Before a file changes. `backup` is a file in the run's `backups/`; absent means the file did not exist. */
 	| { type: "backup"; session: string; path: string; backup?: string }
@@ -233,7 +233,7 @@ type JournalLine =
 	| { type: "end"; at: string }
 	| { type: "undone"; at: string };
 
-class Journal {
+export class Journal {
 	readonly dir: string;
 	private backups = 0;
 	/** Files backed up for the current session, so each is backed up once per session. */
@@ -363,8 +363,17 @@ async function applyProposals(ctx: ApplyContext, session: string, branch: Branch
 		if (!mayRenew(state, base)) continue;
 		ctx.renewed.add(r.slug);
 		const next = renew(state, base);
+		if (ctx.mode === "propose-pending" && journal) {
+			// Waits in the digest, where the user can accept it.
+			await journal.backup(session, store.digestPath());
+			const digest = await store.readDigest();
+			if (!digest.held.some((h) => h.slug === entry.slug && h.session === session)) {
+				digest.held.push({ slug: entry.slug, session, at: iso(base), ...(r.why ? { why: r.why } : {}) });
+				await atomicWrite(store.digestPath(), store.digestText(digest));
+			}
+		}
 		if (ctx.mode !== "apply") {
-			const why = ctx.mode === "dry-run" ? "proposed only" : "not applied: review changes are not applied automatically";
+			const why = ctx.mode === "dry-run" ? "proposed only" : "held for you in the digest";
 			changes.push({ session, kind: "renewal", slug: entry.slug, scope: entry.scope, body: entry.body, reason: `${r.why ?? "relied on"} (${why})` });
 			continue;
 		}
@@ -436,6 +445,18 @@ export interface ReviewResult {
 	modelError?: string;
 }
 
+/**
+ * A new run's name: its start time, one second later per run already named so. A review and the
+ * digest after it start in the same second.
+ */
+export async function newRunName(store: Store, now: Date): Promise<string> {
+	const taken = new Set(await runDirs(store));
+	for (let offset = 0; ; offset++) {
+		const name = stamp(new Date(now.getTime() + offset * 1000));
+		if (!taken.has(name)) return name;
+	}
+}
+
 async function runDirs(store: Store): Promise<string[]> {
 	try {
 		const names = await fs.readdir(store.reviewRunsDir());
@@ -458,13 +479,13 @@ async function recover(store: Store, ctx: Omit<ApplyContext, "journal">): Promis
 		const done = new Set(lines.flatMap((l) => (l.type === "done" ? [l.session] : [])));
 		const open = lines.filter((l): l is Extract<JournalLine, { type: "proposals" }> => l.type === "proposals" && !done.has(l.session)).at(-1);
 		let session: string | undefined;
-		if (open && start?.type === "start") {
+		if (open && start?.type === "start" && start.mode !== "digest") {
 			session = open.session;
 			await restoreBackups(journal.dir, lines.filter((l): l is Extract<JournalLine, { type: "backup" }> => l.type === "backup" && l.session === open.session));
 			const file = (await store.sessions()).get(open.session)?.file;
 			const loaded = file ? await loadSession(file) : undefined;
 			if (loaded) {
-				const sub: ApplyContext = { ...ctx, journal, mode: start.mode };
+				const sub: ApplyContext = { ...ctx, journal, mode: start.mode as ReviewMode };
 				// Renewals already applied earlier in this run count against the one-per-run limit.
 				for (const l of lines) if (l.type === "proposals" && done.has(l.session)) for (const r of l.proposals.renewals) sub.renewed.add(r.slug);
 				await applyProposals(sub, open.session, loaded.branch, open.proposals, parseIso(open.base) ?? ctx.now);
@@ -496,7 +517,7 @@ export async function runReview(store: Store, opts: ReviewOptions): Promise<Revi
 		if (!dry) result.recovered = await recover(store, { ...base, contextFiles: opts.contextFiles(undefined) });
 
 		const queue = await eligibleSessions(store, { current: opts.current });
-		const run = stamp(opts.now);
+		const run = dry ? stamp(opts.now) : await newRunName(store, opts.now);
 		let journal: Journal | undefined;
 		const renewed = new Set<string>();
 		const maxChars = Math.floor(Math.min(opts.tokenBudget, opts.contextWindow * CONTEXT_SHARE) * CHARS_PER_TOKEN);

@@ -7,7 +7,9 @@ Phases 1 to 4 of the design plan are built: the store, the snapshot, the `rememb
 `restore`, `recall`, `record`, and `flag` tools, the safety checks, the `/memory` commands,
 citation-driven renewal, path-scoped delivery through tool results, search over past session
 transcripts, and the review queue's bookkeeping. Of phase 5, the review engine is built: it saves
-missed entries and renews relied-on ones, with undo. The digest, merges, and promotions are not.
+missed entries and renews relied-on ones, with undo. So is the digest, for pending entries,
+changed evidence, held renewals, and entries ending soon. Merges, drift, trims, and promotions
+are not.
 
 ## Install
 
@@ -81,6 +83,14 @@ Run `npm install` in this directory first.
   `archive/reviews/<project>/<run>/` with a journal, so `/memory undo-review` puts back each run,
   newest first, and a crashed run is finished from its journal at the next review. In print,
   json, and rpc mode the review only lists what it would do.
+- **Digest.** After a review, and with `/memory digest` at any time, one list of what needs you:
+  pending entries, entries whose source message changed in its session file, renewals the review
+  held (with `autoApply: false`), and entries ending within 7 days once half their window has
+  passed. Each item shows its evidence: the quote, its session and date, and how many sessions
+  and restatements back it. Select any to activate, keep, or renew; a fixed end asks for a new
+  one. Unselected pending and changed-evidence items wait 60 days (`digest.json`), unselected
+  held renewals are dropped, and expiring entries simply expire. The changes go through a review
+  journal, so `/memory undo-review` reverses them. Outside the TUI the digest is a list only.
 - **Moved repositories.** `meta.json` records the root commit. When a new project ID has no
   memory and an old one with the same root commit points at a path that no longer exists, the
   footer says `relink?` and `/memory relink <old-path>` moves the memory over.
@@ -105,8 +115,9 @@ default model is `omlx/Qwen3.8-27B-oQ4e-mtp`, so the omlx server must be running
 | `/memory renew <slug>` | Renew one step now, or ask for a new end if the end is fixed |
 | `/memory forget <slug>` | Archive an entry |
 | `/memory restore <slug> [version]` | Bring an archived entry back |
-| `/memory review` | Review unreviewed sessions with the model and apply what it finds |
-| `/memory undo-review` | Reverse the newest review run not yet undone |
+| `/memory review` | Review unreviewed sessions with the model, apply what it finds, then show the digest |
+| `/memory digest` | Choose what to do with pending entries, changed evidence, held renewals, and entries ending soon |
+| `/memory undo-review` | Reverse the newest review run or digest not yet undone |
 | `/memory relink <old-path>` | Move a moved repository's memory to its new project ID |
 | `/memory off` / `/memory on` | Stop or resume citations, flags, and counters for this session; it leaves the review and chat search. Entries still apply. |
 
@@ -121,7 +132,7 @@ Read only from `~/.pi/agent/settings.json`, never a project's settings:
     "reminder": { "sessions": 5, "flags": 10, "tokens": 500000 },
     "review": {
       "model": "anthropic/claude-haiku-4-5", // unset: the current model
-      "autoApply": true,      // false: new entries wait as pending, renewals are not applied
+      "autoApply": true,      // false: new entries wait as pending, renewals wait in the digest
       "tokenBudget": 200000,  // input tokens per run
       "minMessages": 3        // user messages before a session counts and is reviewed
     }

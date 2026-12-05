@@ -76,6 +76,24 @@ export interface ReviewedSession {
 	run?: string;
 }
 
+/** A renewal the review found while its changes were not applied automatically. Waits in the digest. */
+export interface HeldRenewal {
+	slug: string;
+	session: string;
+	/** The session's date: when the entry was relied on. */
+	at: string;
+	why?: string;
+}
+
+/** A project's `digest.json`: what waits for the user besides pending entries. Written under the review lock. */
+export interface DigestState {
+	held: HeldRenewal[];
+	/** Item key to the time its snooze ends. */
+	snoozed: Record<string, string>;
+	/** Evidence mismatches the user kept: item keys that are never raised again. */
+	kept: string[];
+}
+
 /** How far `events.jsonl` has been folded into entries, as a byte offset. */
 interface FoldState {
 	offset: number;
@@ -358,6 +376,52 @@ export class Store {
 			}
 		} catch {
 			// Unreadable: every session looks unreviewed. The review then reads some twice, which is safe.
+		}
+		return map;
+	}
+
+	digestPath(): string {
+		return join(this.scopeDir("project"), "digest.json");
+	}
+
+	async readDigest(): Promise<DigestState> {
+		const empty: DigestState = { held: [], snoozed: {}, kept: [] };
+		if (!this.projectId) return empty;
+		const text = await readText(this.digestPath());
+		if (text === undefined) return empty;
+		try {
+			const raw = JSON.parse(text) as Partial<DigestState>;
+			const held = Array.isArray(raw.held) ? raw.held.filter((h) => h && typeof h.slug === "string" && typeof h.session === "string" && typeof h.at === "string") : [];
+			const snoozed: Record<string, string> = {};
+			for (const [key, until] of Object.entries(raw.snoozed ?? {})) if (typeof until === "string") snoozed[key] = until;
+			const kept = Array.isArray(raw.kept) ? raw.kept.filter((k): k is string => typeof k === "string") : [];
+			return { held, snoozed, kept };
+		} catch {
+			// Unreadable: snoozed items come back, which is safe.
+			return empty;
+		}
+	}
+
+	digestText(state: DigestState): string {
+		return `${JSON.stringify(state, null, 1)}\n`;
+	}
+
+	/**
+	 * Session files from every project's `sessions.jsonl`, by session ID. A global entry's evidence
+	 * can come from a session of another project.
+	 */
+	async allSessionFiles(): Promise<Map<string, string>> {
+		const map = new Map<string, string>();
+		let ids: string[];
+		try {
+			ids = await fs.readdir(join(this.root, "projects"));
+		} catch {
+			return map;
+		}
+		for (const id of ids) {
+			for (const line of await readJsonLines<SessionLine>(join(this.root, "projects", id, "sessions.jsonl"))) {
+				if (line && typeof line.session === "string" && typeof line.file === "string") map.set(line.session, line.file);
+			}
 		}
 		return map;
 	}

@@ -3,6 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { digestItemLines } from "../src/digest.ts";
+import { applyDigest, collectDigest } from "../src/digestitems.ts";
+import { sha256 } from "../src/entry.ts";
 import { markerHash } from "../src/quote.ts";
 import { relink, relinkCandidate } from "../src/relink.ts";
 import { type AskModel, eligibleSessions, parseProposals, reviewPrompt, runReview, transcriptText, undoReview } from "../src/review.ts";
@@ -355,6 +358,109 @@ describe("undo and recovery", () => {
 		assert.ok((await store.reviewed()).has("s1"));
 		assert.deepEqual(await store.readCounters(), { sessions: 0, flags: 0, tokens: 0 });
 		assert.equal(readdirSync(store.entriesDir("project")).length, 1);
+	});
+});
+
+describe("digest", () => {
+	/** An entry file with evidence pointing at message `u2` of session `s1`. */
+	function entryFile(slug: string, fields: string, quote = "from now on always use pnpm in this repo, never npm", hash = sha256(quote)): string {
+		return `---\nslug: ${slug}\ntitle: ${slug}\n${fields}bodyHash: ${sha256(`Body of ${slug}.`)}\nevidence:\n  - via: remember\n    session: s1\n    message: u2\n    at: 2026-12-01T10:00:00Z\n    quote: "${quote}"\n    messageHash: ${hash}\n---\n\nBody of ${slug}.\n`;
+	}
+
+	async function fixture() {
+		const { store, sessions } = setup();
+		mkdirSync(store.entriesDir("project"), { recursive: true });
+		listSession(store, { session: "s1", file: writeSession(sessions, "s1", CHAT), started: "2026-12-01T10:00:00Z" });
+		// Pending, from the review.
+		writeFileSync(store.entryPath("project", "held"), entryFile("held", "status: pending\npendingReason: the review proposed it\ncreated: 2026-12-01T00:00:00Z\nexpires: 2026-12-20T00:00:00Z\nrenewable: true\nrenewals: 0\n"));
+		// Its source message changed since: the session file says something else now.
+		writeFileSync(store.entryPath("project", "changed"), entryFile("changed", "created: 2026-11-01T00:00:00Z\n", "always use yarn", sha256("always use yarn")));
+		// Ends in 2 days, past half its window.
+		writeFileSync(store.entryPath("project", "ending"), entryFile("ending", "created: 2026-11-30T00:00:00Z\nexpires: 2026-12-07T00:00:00Z\nrenewable: true\nrenewals: 0\nlastRenewed: 2026-11-30T00:00:00Z\n"));
+		// Fresh: ends within 7 days, but only because its first window is 7 days.
+		writeFileSync(store.entryPath("project", "fresh"), entryFile("fresh", "created: 2026-12-04T00:00:00Z\nexpires: 2026-12-11T00:00:00Z\nrenewable: true\nrenewals: 0\nlastRenewed: 2026-12-04T00:00:00Z\n"));
+		// Its evidence still matches.
+		writeFileSync(store.entryPath("project", "fine"), entryFile("fine", "created: 2026-11-01T00:00:00Z\n"));
+		return { store, sessions };
+	}
+
+	it("lists pending entries, changed evidence, held renewals, and entries ending soon, each with its evidence", async () => {
+		const { store } = await fixture();
+		// A review with autoApply off holds a renewal for the digest.
+		writeFileSync(store.entryPath("project", "use-pnpm"), "---\nslug: use-pnpm\ncreated: 2026-11-20T00:00:00Z\nexpires: 2026-12-30T00:00:00Z\nrenewable: true\nrenewals: 0\nlastRenewed: 2026-11-20T00:00:00Z\nbodyHash: sha256:x\n---\n\nUse pnpm.\n");
+		listSession(store, { session: "s2", file: writeSession(join(store.root, "sessions"), "s2", CHAT, { at: "2026-12-03T10:00:00.000Z" }), started: "2026-12-03T00:00:00Z" });
+		writeFileSync(store.reviewsPath(), store.reviewsText(new Map([["s1", { at: NOW.toISOString() }]])));
+		const r = await runReview(store, reviewOpts(fakeAsk(['{"entries":[],"renewals":[{"slug":"use-pnpm","why":"used pnpm"}]}']), { mode: "propose-pending" }));
+		assert.match(r.changes[0]?.reason ?? "", /held for you in the digest/);
+
+		const items = await collectDigest(store, NOW);
+		assert.deepEqual(items.map((i) => `${i.kind}:${i.entry.slug}`).sort(), ["expiring:ending", "mismatch:changed", "pending:held", "renewal:use-pnpm"]);
+		for (const item of items) {
+			const { lines } = digestItemLines(item);
+			assert.match(lines.join("\n"), /evidence: \d+ sessions?, \d+ restatements?|written by hand/, item.key);
+			assert.match(lines.join("\n"), /session (s1|s2)/, item.key);
+		}
+		const mismatch = items.find((i) => i.kind === "mismatch");
+		assert.match(digestItemLines(mismatch as (typeof items)[number]).lines.join("\n"), /now reads: "from now on always use pnpm/);
+	});
+
+	it("applies the selection, snoozes the rest for 60 days, and undo-review reverses it", async () => {
+		const { store } = await fixture();
+		const before = new Map(["held", "changed", "ending"].map((s) => [s, readFileSync(store.entryPath("project", s), "utf8")]));
+		const items = await collectDigest(store, NOW);
+		const key = (kind: string) => items.find((i) => i.kind === kind)?.key as string;
+		const r = await applyDigest(store, items, new Set([key("pending"), key("expiring")]), { now: NOW });
+		assert.equal(r.ok, true);
+		assert.deepEqual(r.outcomes.map((o) => `${o.result}:${o.item.entry.slug}`).sort(), ["accepted:held", "renewed:ending", "snoozed:changed"]);
+		const held = readFileSync(store.entryPath("project", "held"), "utf8");
+		assert.match(held, /status: active/);
+		assert.doesNotMatch(held, /pendingReason/);
+		assert.match(held, /via: manual/);
+		assert.match(readFileSync(store.entryPath("project", "ending"), "utf8"), /renewals: 1/);
+
+		// Snoozed: gone from the digest until 60 days pass.
+		assert.deepEqual((await collectDigest(store, NOW)).map((i) => i.kind), []);
+		const later = new Date(NOW.getTime() + 61 * 86_400_000);
+		assert.ok((await collectDigest(store, later)).some((i) => i.kind === "mismatch"));
+
+		const undo = await undoReview(store, NOW);
+		assert.equal(undo.ok, true);
+		for (const [slug, text] of before) assert.equal(readFileSync(store.entryPath("project", slug), "utf8"), text, slug);
+		assert.equal(existsSync(store.digestPath()), false);
+	});
+
+	it("keeping a changed source stops asking; a missing session file is not a mismatch", async () => {
+		const { store, sessions } = await fixture();
+		let items = await collectDigest(store, NOW);
+		const mismatch = items.find((i) => i.kind === "mismatch");
+		assert.ok(mismatch);
+		await applyDigest(store, [mismatch], new Set([mismatch.key]), { now: NOW });
+		items = await collectDigest(store, new Date(NOW.getTime() + 100 * 86_400_000));
+		assert.equal(items.some((i) => i.kind === "mismatch"), false);
+
+		const other = setup();
+		mkdirSync(other.store.entriesDir("project"), { recursive: true });
+		writeFileSync(other.store.entryPath("project", "changed"), entryFile("changed", "", "always use yarn", sha256("always use yarn")));
+		listSession(other.store, { session: "s1", file: join(sessions, "deleted.jsonl") });
+		assert.deepEqual(await collectDigest(other.store, NOW), []);
+	});
+
+	it("renewing a fixed entry asks for a new end, and a held renewal not selected is dropped", async () => {
+		const { store } = setup();
+		mkdirSync(store.entriesDir("project"), { recursive: true });
+		writeFileSync(store.entryPath("project", "fixed"), "---\nslug: fixed\ncreated: 2026-11-30T00:00:00Z\nexpires: 2026-12-06T00:00:00Z\nrenewable: false\nlastRenewed: 2026-11-30T00:00:00Z\n---\n\nFixed.\n");
+		writeFileSync(store.entryPath("project", "use-pnpm"), "---\nslug: use-pnpm\nexpires: 2026-12-30T00:00:00Z\nrenewable: true\nrenewals: 0\nlastRenewed: 2026-11-20T00:00:00Z\n---\n\nUse pnpm.\n");
+		writeFileSync(store.digestPath(), store.digestText({ held: [{ slug: "use-pnpm", session: "s9", at: "2026-12-03T10:00:00Z" }], snoozed: {}, kept: [] }));
+		const items = await collectDigest(store, NOW);
+		assert.deepEqual(items.map((i) => i.kind).sort(), ["expiring", "renewal"]);
+		const fixed = items.find((i) => i.kind === "expiring") as (typeof items)[number];
+		const r = await applyDigest(store, items, new Set([fixed.key]), { now: NOW, askUntil: async () => "2026-12-31" });
+		assert.deepEqual(r.outcomes.map((o) => o.result).sort(), ["dropped", "renewed"]);
+		const fixedEntry = (await store.loadAll()).entries.find((e) => e.slug === "fixed");
+		// The end of that day, local time.
+		assert.equal(new Date(fixedEntry?.expires ?? "").toDateString(), new Date(2026, 11, 31).toDateString());
+		assert.equal(fixedEntry?.renewable, false);
+		assert.deepEqual((await store.readDigest()).held, []);
 	});
 });
 

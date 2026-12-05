@@ -656,6 +656,41 @@ describe("review", () => {
 		}
 	});
 
+	it("with autoApply off, the review ends in the digest, which shows each item's evidence and applies the selection", async () => {
+		const h = await createHarness();
+		try {
+			writeFileSync(join(h.dir, "agent", "settings.json"), JSON.stringify({ memory: { review: { autoApply: false } } }));
+			await fiveSessions(h);
+			const proj = await projectDir(h);
+			h.respond(...Array.from({ length: 5 }, () => reviewer));
+			// The digest dialog: select the item under the cursor, then apply.
+			h.customKeys.push([" ", "\r"]);
+			await h.runtime.session.prompt("/memory review");
+			// Wrapped lines rejoined, to match text across the wrap.
+			const dialog = (h.confirms.at(-1)?.message ?? "").replace(/\n {7}(?=\S)/g, " ");
+			assert.match(dialog, /memory digest · 1 item/);
+			assert.match(dialog, /\[ \] held for you · project format-before-commit/);
+			assert.match(dialog, new RegExp(`you said: "${RULE}" \\(session [0-9a-f]{8}`));
+			assert.match(dialog, /evidence: 1 session, 0 restatements/);
+			const entry = readFileSync(join(proj, "entries", "format-before-commit.md"), "utf8");
+			assert.match(entry, /status: active/);
+			const shown = h.runtime.session.sessionManager.getEntries().filter((e) => e.type === "custom" && e.customType === "pi-mem/display");
+			assert.match((shown.at(-1) as { data: { headline: string } }).data.headline, /memory digest · 1 activated/);
+
+			// Nothing left: /memory digest says so without a dialog.
+			const dialogs = h.confirms.length;
+			await h.runtime.session.prompt("/memory digest");
+			assert.equal(h.confirms.length, dialogs);
+			// Undo reverses the digest first, then the review.
+			await h.runtime.session.prompt("/memory undo-review");
+			assert.match(readFileSync(join(proj, "entries", "format-before-commit.md"), "utf8"), /status: pending/);
+			await h.runtime.session.prompt("/memory undo-review");
+			assert.equal(existsSync(join(proj, "entries", "format-before-commit.md")), false);
+		} finally {
+			await h.dispose();
+		}
+	});
+
 	it("only proposes in print mode", async () => {
 		const h = await createHarness();
 		try {
