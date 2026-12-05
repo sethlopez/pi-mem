@@ -105,16 +105,16 @@ function processAlive(pid: number): boolean {
 	}
 }
 
-async function lockIsStale(path: string): Promise<boolean> {
+async function lockIsStale(path: string, staleMs: number): Promise<boolean> {
 	try {
 		const text = await fs.readFile(path, "utf8");
 		const { pid, at } = JSON.parse(text) as { pid: number; at: number };
-		return Date.now() - at > STALE_LOCK_MS || !processAlive(pid);
+		return Date.now() - at > staleMs || !processAlive(pid);
 	} catch {
 		// Unreadable or half-written: stale only if old.
 		try {
 			const stat = await fs.stat(path);
-			return Date.now() - stat.mtimeMs > STALE_LOCK_MS;
+			return Date.now() - stat.mtimeMs > staleMs;
 		} catch {
 			return true;
 		}
@@ -127,9 +127,9 @@ export interface Lock {
 
 /**
  * Takes an exclusive lock file (`O_EXCL`). Returns undefined when another live process holds it
- * and `waitMs` runs out. A lock left by a dead process or older than 10 minutes is broken.
+ * and `waitMs` runs out. A lock left by a dead process or older than `staleMs` (10 minutes) is broken.
  */
-export async function tryLock(path: string, waitMs = 0): Promise<Lock | undefined> {
+export async function tryLock(path: string, waitMs = 0, staleMs = STALE_LOCK_MS): Promise<Lock | undefined> {
 	await fs.mkdir(dirname(path), { recursive: true });
 	const deadline = Date.now() + waitMs;
 	for (;;) {
@@ -148,7 +148,7 @@ export async function tryLock(path: string, waitMs = 0): Promise<Lock | undefine
 		} catch (err) {
 			if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
 		}
-		if (await lockIsStale(path)) {
+		if (await lockIsStale(path, staleMs)) {
 			await fs.rm(path, { force: true });
 			continue;
 		}

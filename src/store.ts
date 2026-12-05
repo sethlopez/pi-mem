@@ -67,6 +67,15 @@ export interface Counters {
 
 export const EMPTY_COUNTERS: Counters = { sessions: 0, flags: 0, tokens: 0 };
 
+/** One session in `reviews.json`. */
+export interface ReviewedSession {
+	at: string;
+	/** The last entry on the branch the review read. */
+	through?: string;
+	/** The review run, for undo. */
+	run?: string;
+}
+
 /** How far `events.jsonl` has been folded into entries, as a byte offset. */
 interface FoldState {
 	offset: number;
@@ -318,6 +327,59 @@ export class Store {
 		return join(this.root, "locks", `counters-${this.projectId}.lock`);
 	}
 
+	reviewsPath(): string {
+		return join(this.scopeDir("project"), "reviews.json");
+	}
+
+	reviewLockPath(): string {
+		return join(this.root, "locks", `review-${this.projectId}.lock`);
+	}
+
+	/** One directory per review run, holding its journal and backups. */
+	reviewRunsDir(): string {
+		if (!this.projectId) throw new Error("no project memory here: this directory has no project");
+		return join(this.root, "archive", "reviews", this.projectId);
+	}
+
+/**
+	 * Sessions the review has read, with when and through which entry. Only the review writes this
+	 * file, under its lock. A flag is cleared when its session was reviewed after the flag was raised,
+	 * so `flags.jsonl` stays append-only.
+	 */
+	async reviewed(): Promise<Map<string, ReviewedSession>> {
+		const map = new Map<string, ReviewedSession>();
+		if (!this.projectId) return map;
+		const text = await readText(this.reviewsPath());
+		if (text === undefined) return map;
+		try {
+			const raw = JSON.parse(text) as { sessions?: Record<string, Partial<ReviewedSession>> };
+			for (const [id, value] of Object.entries(raw.sessions ?? {})) {
+				if (value && typeof value.at === "string") map.set(id, { at: value.at, ...(value.through ? { through: value.through } : {}), ...(value.run ? { run: value.run } : {}) });
+			}
+		} catch {
+			// Unreadable: every session looks unreviewed. The review then reads some twice, which is safe.
+		}
+		return map;
+	}
+
+	reviewsText(sessions: Map<string, ReviewedSession>): string {
+		return `${JSON.stringify({ sessions: Object.fromEntries(sessions) }, null, 1)}\n`;
+	}
+
+	async flags(): Promise<FlagLine[]> {
+		if (!this.projectId) return [];
+		return (await readJsonLines<FlagLine>(this.flagsPath())).filter((f) => f && typeof f.note === "string" && typeof f.session === "string");
+	}
+
+	/** Flags not yet cleared by a review of their session. */
+	async openFlags(reviewed?: Map<string, ReviewedSession>): Promise<FlagLine[]> {
+		const done = reviewed ?? (await this.reviewed());
+		return (await this.flags()).filter((f) => {
+			const r = done.get(f.session);
+			return !r || r.at < f.at;
+		});
+	}
+
 	/** The project's sessions, merged by session ID in file order. Empty outside a project. */
 	async sessions(): Promise<Map<string, SessionLine>> {
 		const map = new Map<string, SessionLine>();
@@ -393,9 +455,11 @@ export async function writeMeta(store: Store, root: string, rootCommit: string |
 	if (!store.projectId) return;
 	const current = await readMeta(store, store.projectId);
 	if (current && current.root === root && (current.rootCommit === rootCommit || !rootCommit)) return;
-	const meta: ProjectMeta = { root, rootCommit: rootCommit ?? current?.rootCommit, aliases: current?.aliases ?? [] };
-	await fs.mkdir(store.scopeDir("project"), { recursive: true });
-	await atomicWrite(store.metaPath(store.projectId), `${JSON.stringify(meta, null, 2)}\n`);
+	await writeMetaFile(store, store.projectId, { root, rootCommit: rootCommit ?? current?.rootCommit, aliases: current?.aliases ?? [] });
+}
+
+export async function writeMetaFile(store: Store, id: string, meta: ProjectMeta): Promise<void> {
+	await atomicWrite(store.metaPath(id), `${JSON.stringify(meta, null, 2)}\n`);
 }
 
 export { ENTRY_FORMAT };

@@ -1,15 +1,14 @@
 # Handoff: pi-mem
 
-Status as of 2026-12-05. Phases 1 to 4 of 5 are built and committed. The phase 3 pilot passed on
-two local models, and the model's `forget` now asks the user in a dialog. Phase 4 passed its exit
-check in tests but has not been tried in a real TUI session. **Next: phase 5** (see "Remaining
-phases"). This file covers the state of the work, what was learned about pi, the
+Status as of 2026-12-05. Phases 1 to 4 of 5 are built and committed, and phase 5 is split into
+5a to 5d. 5a and 5b are built and pass their tests, but neither has been run in a real TUI
+session or against a real model. **Next: a real check of 5b, then 5c** (see "Remaining phases"). This file covers the state of the work, what was learned about pi, the
 decisions made with the user, and the remaining phases.
 
 - Design: `docs/design-plan.md`, a copy of the user's plan. It is the source of truth except
   where this file records a decision.
 - Usage: `README.md`.
-- Verify: `npm run check`, which runs typecheck and every test. 77 tests. The "under 50 ms with
+- Verify: `npm run check`, which runs typecheck and every test. 97 tests. The "under 50 ms with
   200 entries" test is timing-sensitive and fails when the machine is heavily loaded (seen at
   load average ~200, also without phase 2 code). Rerun it alone before suspecting a regression.
 
@@ -119,9 +118,14 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 
 | File | Holds |
 | --- | --- |
-| `src/index.ts` | Extension wiring: lifecycle, block storage, `tool_call` guard, the six tools, `sessions.jsonl` line, counters, `/memory` including `off`/`on` |
-| `src/ops.ts` | `remember`, `forget`, `restore`, `recall` (all four sources, `around`), and `maintain`, returning model text and display data |
-| `src/store.ts` | Paths, entry and archive loading, `format.json`, `meta.json`, scope locks, `sessions.jsonl` merge, `counters.json` with its lock |
+| `src/index.ts` | Extension wiring: lifecycle, block storage, `tool_call` guard, the six tools, `sessions.jsonl` line, counters, reminder, `/memory` including `off`/`on`, `review`, `undo-review`, `relink`, the review's model call |
+| `src/ops.ts` | `remember` (its checks in `prepareEntry`, shared with the review), `forget`, `restore`, `recall` (all four sources, `around`), and `maintain`, returning model text and display data |
+| `src/review.ts` | Session eligibility, the review prompt, reply parsing, applying, the journal, crash recovery, undo |
+| `src/sessionfile.ts` | Reads one past session file whole: header, active branch, token usage |
+| `src/digest.ts` | The review and undo summaries. The selectable digest is 5c. |
+| `src/relink.ts` | Finding and moving a moved repository's memory |
+| `src/settings.ts` | The `memory` settings and the reminder thresholds |
+| `src/store.ts` | Paths, entry and archive loading, `format.json`, `meta.json`, scope locks, `sessions.jsonl` merge, `counters.json` with its lock, `reviews.json`, open flags |
 | `src/entry.ts` | Entry parsing, serializing, and comment-preserving updates; slugs; hashes |
 | `src/quote.ts` | Quote verification, typed-input markers, pending rules |
 | `src/block.ts` | Block text, budget order, overflow |
@@ -288,6 +292,70 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 - **Not done:** the BM25 index (decision 9); a real TUI check of `record`, `flag`, `/memory off`,
   `/memory on`, the `/memory` review-queue line, and the footer counters.
 
+## Phase 5a and 5b as built
+
+- **Settings** (`src/settings.ts`): `memory.reminder.{sessions,flags,tokens}` and
+  `memory.review.{model,autoApply,tokenBudget,minMessages}`, read at each session start from pi's
+  global settings only. `review.model` is `provider/id`. `minMessages` also sets when a session
+  counts (it replaced the `MIN_REVIEW_MESSAGES` constant, which stays exported as the default).
+- **Reminder:** `remind()` in `src/index.ts` notifies once per session in the TUI, at session
+  start, after each counter update, and after a flag, when any threshold is reached. Not when
+  `/memory off`.
+- **`reviews.json`** is `{sessions: {<id>: {at, through, run}}}`, not a plain list, so a flag
+  can be cleared without rewriting `flags.jsonl`: `Store.openFlags()` drops flags whose session
+  was reviewed after the flag's time. `flags.jsonl` stays append-only.
+- **Eligibility:** `eligibleSessions()` lists `sessions.jsonl` lines with a `file`, not
+  `subagent`, not `off`, not current, not in `reviews.json`, oldest `started` first. Backfilled
+  sessions from before phase 4 have no line, so the review never reads them (the handoff's
+  earlier suggestion). The message count needs the file, so short sessions are skipped at load
+  and stay eligible in case they were resumed and grew.
+- **Prompt:** `REVIEW_SYSTEM` asks for one JSON object `{entries, renewals}`. The user part has the
+  existing entries (marked as in or not in that session's own block, from its `pi-mem/block`
+  entry) with their quotes, the session's open flags, the context files loaded for the session's
+  cwd (`loadProjectContextFiles`, cached per run), and the transcript: typed and untyped user
+  messages labeled with their IDs, assistant text, one line per tool call, tool output cut to 300
+  characters. A transcript too long for `min(tokenBudget, 60% of contextWindow)` keeps its first
+  40% and its end.
+- **Model call:** `ctx.modelRegistry.complete(model, {systemPrompt, messages})`. Input tokens
+  are `input + cacheRead + cacheWrite` from `usage`. An error or a reply with no JSON leaves the
+  session unreviewed for the next run. The budget check estimates 4 characters per token before
+  each call and always allows the first.
+- **Applying:** entries go through `prepareEntry()` with `via: "review"`: the same safety, quote,
+  pending, context-file, slug, duplicate, and close-match checks as `remember`. A close match
+  is skipped (no `distinct` retry; 5c's merges handle it). Renewals pass `mayRenew()` with the
+  session's last entry time as the base, and a run renews an entry at most once.
+- **Modes:** TUI with `autoApply` and a 64K+ context window: `apply`. `autoApply: false` or a
+  small window: `propose-pending` (entries saved as pending, renewals listed, not applied). Print,
+  json, and rpc: `dry-run` (no lock, no journal, nothing written).
+- **Journal:** `archive/reviews/<project-id>/<run stamp>/journal.jsonl` with `start`, then per
+  session `proposals`, a `backup` line before each file's first change in that session (a copy in
+  `backups/`, or none when the file did not exist), and `done` with the counter delta; then
+  `end`, and `undone` after an undo. `reviews.json` is backed up like an entry.
+- **Counters:** a reviewed session subtracts 1 session and its tokens only if it carries a
+  `pi-mem/counted` entry, plus its open flags. Undo adds back the sum of the run's `done` deltas.
+- **Recovery:** at the start of a run, a journal without `end` has its unfinished session's backups
+  restored, then its recorded proposals applied again, with no model call.
+- **Undo:** `/memory undo-review` takes the newest run without `undone`, holds the review lock
+  and both scope locks, restores backups newest first so the oldest copy wins, and removes
+  files that did not exist. Repeat for earlier runs. It does not check whether a file changed
+  after the run; a later hand edit to a file the run touched is overwritten.
+- **Relink:** after the root-commit lookup at session start, `relinkCandidate()` looks for
+  another project with the same root commit whose root path no longer exists and that has
+  entries, records, flags, or archives. If one exists, the footer says `relink?` and a
+  notification names the command. `relink()` refuses if this project already has memory,
+  moves the project, archive, and review-run directories, keeps the new directory's
+  `sessions.jsonl` lines, and records the old path as an alias.
+- **Exit check:** `test/e2e.test.ts` "review" runs 5 real sessions; the third has an unsaved
+  rule. The reminder fires, `/memory review` makes 5 model calls without touching the
+  conversation, saves the entry with `via: review` evidence, shows the quote and session in the
+  summary, and `/memory undo-review` removes it and restores `reviews.json` and the counters.
+  `test/review.test.ts` covers the rest, including recovery and newest-first undo.
+- **Not yet checked for real:** a review against a real model and real sessions. The prompt
+  has not been tuned. Run `/memory review` in a project with several sessions, and check what
+  it saves. `pi -p "/memory review"` should give a dry run (untested: it depends on pi running
+  extension commands in print mode). The agent cannot run a real-memory check itself: the
+  `tool_call` guard blocks bash commands that name the memory root.
+
 ## Phase 1 gaps
 
 - **Not yet checked in a real session:**
@@ -297,7 +365,6 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
     which is what caching needs, but they do not measure cache hits.
 - **Missing pieces:**
   - Migrations: only format 1 exists. A newer `format.json` makes the store read-only.
-  - `meta.json` is written, but `/memory relink` and the footer offer for it are phase 5.
   - `/memory arm` is not built. Drop it (decision 1).
 - **Retry path:** when `forget` loses a race, it retries with manual evidence instead of the
   quote. This is harmless but loses the quote.
@@ -307,15 +374,33 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 Phases 2 to 4 are done. See the "as built" sections above. Their original
 plans are in `docs/design-plan.md` and in git history of this file.
 
-### Phase 5: review (next)
+### Phase 5: review (next), split into four parts
 
-Everything in the design's Review section: the journal and backups, `/memory undo-review`,
-the digest UI, promotions as uncommitted edits, private skills through `resources_discover`,
-`/memory relink`, and `review.*` settings. Model calls go through `ctx.modelRegistry.complete`,
-which should be verified first. Session eligibility reads `sessions.jsonl`: skip `subagent` and
-`off` sessions and the current one. Decrement `counters.json` (`Store.addCounters` with negative
-deltas) for each reviewed session and cleared flag. `src/transcripts.ts` already parses session
-trees and can feed the per-session transcript.
+The design's phase 5 is too large for one step. The user agreed (2026-12-05) to split it. Each
+part is usable on its own. 5a and 5b are built together.
+
+- **5a. Reminder, settings, eligibility, relink.** No model calls. The `review.*` and
+  reminder settings; the reminder notification when a threshold is crossed (5 sessions,
+  10 flags, 500K tokens); `eligibleSessions()` from `sessions.jsonl` and `reviews.json`, which
+  skips sub-agent, off, current, and short sessions; `/memory relink <old-path>` and the
+  footer offer for it.
+- **5b. Review engine, with missed entries and renewals only.** The per-session transcript
+  from the active branch, with that session's flags and the entries it could see; one
+  `ctx.modelRegistry.complete()` call per session with a strict JSON reply; the journal and
+  backups under `archive/reviews/<ts>/`; `reviews.json`; counter decrements; crash recovery;
+  `/memory undo-review`; proposal-only output in print, json, and rpc mode. Exit: a review over
+  5 sessions finds a missed entry, and undo restores every file.
+- **5c. Digest, and changes that can become digest items.** The digest UI (pending entries,
+  hash mismatches, met conditions, entries ending within 7 days, accept or renew, 60-day
+  snooze), then merges, contradictions, drift rewrites, and trims, each a digest item when the
+  entry was written or edited by hand. Exit: every digest item shows its evidence.
+- **5d. Promotions and skills.** Promotion to `AGENTS.md` or `docs/` as an uncommitted edit
+  (refused when the target has unstaged changes), project to global, and private skills
+  through `resources_discover`.
+
+`ctx.modelRegistry.complete(model, context)` was verified on 2026-12-05 in a throwaway faux
+session: it works from a slash command, returns `usage`, and adds nothing to the session.
+`resources_discover` fires after `session_start` with reason `startup`.
 
 ## Testing approach
 

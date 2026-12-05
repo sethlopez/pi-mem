@@ -6,9 +6,8 @@
  * fork reuse the same bytes. Writes reach the prompt in the next new conversation.
  */
 
-import { readFileSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import { type ExtensionAPI, type ExtensionContext, getAgentDir, isToolCallEventType } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir, isToolCallEventType, loadProjectContextFiles } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { type TUnsafe, Type } from "typebox";
 
@@ -16,7 +15,7 @@ import { type TUnsafe, Type } from "typebox";
 function stringEnum<const T extends readonly string[]>(values: T, description?: string): TUnsafe<T[number]> {
 	return Type.Unsafe<T[number]>({ type: "string", enum: [...values], ...(description ? { description } : {}) });
 }
-import { type BuiltBlock, buildBlock, DEFAULT_SCOPE_BUDGET_BYTES } from "./block.ts";
+import { type BuiltBlock, buildBlock } from "./block.ts";
 import { DELIVERED_ENTRY, type DeliveredData, deliveredOnBranch, deliveryText, entriesForCall, type ScopedEntry, scopedEntry } from "./deliver.ts";
 import { type Entry, KINDS, type ParseError, type Scope } from "./entry.ts";
 import { citedSlugs, forget, logCitations, type MemoryDisplay, maintain, type OpResult, RECALL_SOURCES, recall, remember, renewEntry, restore, type SessionInfo } from "./ops.ts";
@@ -28,6 +27,10 @@ import { confirmDisplay } from "./confirm.ts";
 import { appendJsonLine } from "./fsutil.ts";
 import { renderDisplay } from "./render.ts";
 import { type Counters, DEFAULT_ROOT, EMPTY_COUNTERS, projectIdFor, type SessionLine, Store, writeMeta } from "./store.ts";
+import { type AskModel, COUNTED_ENTRY_TYPE, runReview, undoReview } from "./review.ts";
+import { reviewDisplay, undoDisplay } from "./digest.ts";
+import { relink, relinkCandidate } from "./relink.ts";
+import { MIN_REVIEW_CONTEXT, readSettings, reachedThresholds, type Settings } from "./settings.ts";
 
 export const BLOCK_ENTRY = "pi-mem/block";
 export const DISPLAY_ENTRY = "pi-mem/display";
@@ -35,8 +38,8 @@ export const SECTION = "memory";
 /** `/memory off` and `/memory on` in this session. The last one wins. */
 export const OFF_ENTRY = "pi-mem/off";
 /** Marks that this session was added to the project's unreviewed-session counter. */
-export const COUNTED_ENTRY = "pi-mem/counted";
-/** User messages a session needs before the review will read it, and before it counts. */
+export const COUNTED_ENTRY = COUNTED_ENTRY_TYPE;
+/** User messages a session needs before the review will read it, and before it counts. `review.minMessages` overrides it. */
 export const MIN_REVIEW_MESSAGES = 3;
 const STATUS_KEY = "pi-mem";
 /** CLI flag that lets `PI_MEM_TEST_ROOT` move the memory root, for the pilot runner. */
@@ -52,29 +55,12 @@ interface StoredBlock {
 	scoped?: ScopedEntry[];
 }
 
-interface Settings {
-	scopeBudgetBytes: number;
-}
-
 export interface MemoryExtensionOptions {
 	/** Memory root. Tests only; the default extension always uses ~/.pi/agent/memory. */
 	root?: string;
 	/** Settings file to read the `memory` key from. Defaults to pi's global settings. */
 	settingsPath?: string;
 	now?: () => Date;
-}
-
-/** Reads `memory` settings from pi's global settings file only, never a project's. */
-function readSettings(path: string): Settings {
-	const settings: Settings = { scopeBudgetBytes: DEFAULT_SCOPE_BUDGET_BYTES };
-	try {
-		const parsed = JSON.parse(readFileSync(path, "utf8")) as { memory?: { scopeBudgetBytes?: unknown } };
-		const budget = Number(parsed.memory?.scopeBudgetBytes);
-		if (Number.isFinite(budget) && budget >= 256) settings.scopeBudgetBytes = Math.floor(budget);
-	} catch {
-		// No settings file or no memory key: defaults.
-	}
-	return settings;
 }
 
 /**
@@ -177,6 +163,11 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 		/** Counter changes not yet written, because another session held the lock. */
 		let unsaved: Counters = { ...EMPTY_COUNTERS };
 		let counted = false;
+		let settings: Settings = readSettings(settingsPath);
+		/** The reminder shows once per session. */
+		let reminded = false;
+		/** The old project directory a moved repository's memory is still under, for the footer. */
+		let relinkFrom: string | undefined;
 
 		/** Adds to `counters.json` under a short lock. A busy lock keeps the delta for the next turn. */
 		async function bumpCounters(delta: Partial<Counters>) {
@@ -239,8 +230,18 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			if (overflow > 0) parts.push(`${overflow} over cap`);
 			if (parseErrors.length > 0) parts.push(`${parseErrors.length} unreadable`);
 			if (store.readOnlyFormat) parts.push("read-only");
+			if (relinkFrom) parts.push("relink?");
 			if (off) parts.push("off");
 			ctx.ui.setStatus(STATUS_KEY, parts.length > 0 ? `memory: ${parts.join(", ")}` : undefined);
+		}
+
+		/** One notification per session when a counter reaches its threshold. Costs no model tokens. */
+		function remind(ctx: ExtensionContext) {
+			if (reminded || !ctx.hasUI || off || !store.projectId) return;
+			const reached = reachedThresholds(counters, settings.reminder);
+			if (reached.length === 0) return;
+			reminded = true;
+			ctx.ui.notify(`Memory review due: ${reached.join(", ")}. Run /memory review when you have a moment.`, "info");
 		}
 
 		function show(ctx: ExtensionContext, display: MemoryDisplay) {
@@ -263,7 +264,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			// Maintenance runs only for a fresh block, and only in the interactive TUI. Print, json, rpc,
 			// and sub-agent sessions (which run headless) never write at session start.
 			if (!existing && interactive) expired = (await maintain(store, now())).expired;
-			const settings = readSettings(settingsPath);
+			settings = readSettings(settingsPath);
 			const { entries, errors } = await store.loadAll();
 			parseErrors = errors;
 			pendingCount = entries.filter((e) => e.status === "pending").length;
@@ -277,10 +278,19 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 				pi.appendEntry(BLOCK_ENTRY, block);
 			}
 			const rootPath = projectPath;
+			relinkFrom = undefined;
 			if (rootPath && interactive && !store.readOnlyFormat) {
-				// Off the start path: one more git call.
+				// Off the start path: one more git call, then a look for memory left under an old path.
+				const startedStore = store;
 				void rootCommit(rootPath)
-					.then((commit) => writeMeta(store, rootPath, commit))
+					.then(async (commit) => {
+						const candidate = await relinkCandidate(startedStore, commit);
+						await writeMeta(startedStore, rootPath, commit);
+						if (!candidate || startedStore !== store) return;
+						relinkFrom = candidate.meta.root;
+						updateStatus(ctx);
+						ctx.ui.notify(`This repository's memory may still be under ${candidate.meta.root}, which no longer exists. /memory relink ${candidate.meta.root} moves it here.`, "info");
+					})
 					.catch(() => {});
 			}
 			rebuildDelivered(ctx);
@@ -288,11 +298,13 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			counted = hasEntry(ctx, COUNTED_ENTRY);
 			unsaved = { ...EMPTY_COUNTERS };
 			counters = await store.readCounters();
+			reminded = false;
 			if (projectPath && !store.readOnlyFormat) {
 				// Off the start path. Headless sessions write this line too, so the review can skip them.
 				void recordSession(ctx).catch(() => {});
 			}
 			updateStatus(ctx);
+			if (interactive) remind(ctx);
 			if (ctx.hasUI && expired.length > 0) {
 				const list = expired.map((e) => `${e.slug} (${e.scope})`).join(", ");
 				ctx.ui.notify(`Memory archived ${expired.length} expired ${expired.length === 1 ? "entry" : "entries"}: ${list}. /memory restore <slug> brings one back.`, "info");
@@ -348,7 +360,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 		async function updateCounters(ctx: ExtensionContext, usage: { input: number; output: number; cacheWrite: number } | undefined) {
 			if (!store.projectId || store.readOnlyFormat) return;
 			const delta: Partial<Counters> = { tokens: (usage?.input ?? 0) + (usage?.output ?? 0) + (usage?.cacheWrite ?? 0) };
-			if (!counted && userMessageCount(ctx) >= MIN_REVIEW_MESSAGES) {
+			if (!counted && userMessageCount(ctx) >= settings.review.minMessages) {
 				counted = true;
 				delta.sessions = 1;
 				pi.appendEntry(COUNTED_ENTRY, { at: now().toISOString() });
@@ -359,6 +371,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 				if (process.env.PI_MEM_DEBUG) ctx.ui.notify(`pi-mem counters failed: ${(err as Error).message}`, "warning");
 			}
 			updateStatus(ctx);
+			remind(ctx);
 		}
 
 		// Path-scoped delivery: the first read, edit, write, or bash call on this branch that touches an
@@ -590,6 +603,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 					await bumpCounters({ flags: 1 }).catch(() => {});
 					result.display.headline = `flagged for review · ${counters.flags + unsaved.flags} pending`;
 					updateStatus(ctx);
+					remind(ctx);
 				}
 				return textResult(result);
 			},
@@ -616,7 +630,71 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			return { glyph: "○", tone: "dim", headline: `memory ${value ? "off" : "on"} for this session`, notes, open: true };
 		}
 
+		/** `/memory review`: one model call per unreviewed session, outside the conversation. */
+		async function review(ctx: ExtensionContext): Promise<MemoryDisplay> {
+			const model = settings.review.model ? ctx.modelRegistry.find(settings.review.model.split("/")[0] ?? "", settings.review.model.split("/").slice(1).join("/")) : ctx.model;
+			if (!model) {
+				return { glyph: "◇", tone: "warning", headline: "memory review not run · no model", notes: [settings.review.model ? `review.model "${settings.review.model}" is not a known model` : "select a model first"], open: true };
+			}
+			const ask: AskModel = async (system, user, signal) => {
+				const reply = await ctx.modelRegistry.complete(model, { systemPrompt: system, messages: [{ role: "user", content: user, timestamp: Date.now() }] }, { signal });
+				if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage ?? `model call ${reply.stopReason}`);
+				const text = reply.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
+				return { text, inputTokens: reply.usage.input + reply.usage.cacheRead + reply.usage.cacheWrite };
+			};
+			const small = model.contextWindow < MIN_REVIEW_CONTEXT;
+			// The design: print, json, and rpc only list what the review would do.
+			const mode = ctx.mode !== "tui" ? "dry-run" : small || !settings.review.autoApply ? "propose-pending" : "apply";
+			const agentDir = getAgentDir();
+			const files = new Map<string, ReadonlyArray<{ path: string; content: string }>>();
+			const abort = new AbortController();
+			const result = await runReview(store, {
+				ask,
+				mode,
+				now: now(),
+				current: ctx.sessionManager.getSessionId(),
+				minMessages: settings.review.minMessages,
+				tokenBudget: settings.review.tokenBudget,
+				contextWindow: model.contextWindow,
+				contextFiles: (cwd) => {
+					const dir = cwd ?? ctx.cwd;
+					if (!files.has(dir)) {
+						try {
+							files.set(dir, loadProjectContextFiles({ cwd: dir, agentDir }));
+						} catch {
+							files.set(dir, []);
+						}
+					}
+					return files.get(dir) ?? [];
+				},
+				signal: abort.signal,
+				progress: (text) => ctx.hasUI && ctx.ui.setStatus(`${STATUS_KEY}-review`, `memory: ${text}`),
+			});
+			if (ctx.hasUI) ctx.ui.setStatus(`${STATUS_KEY}-review`, undefined);
+			counters = await store.readCounters();
+			unsaved = { ...EMPTY_COUNTERS };
+			return reviewDisplay(result, store, `${model.provider}/${model.id}`, small);
+		}
+
 		registerCommands(pi, {
+			review,
+			undoReview: async () => {
+				const r = await undoReview(store, now());
+				counters = await store.readCounters();
+				return undoDisplay(r, store);
+			},
+			relink: async (ctx, oldPath) => {
+				if (!projectPath) return { glyph: "◇", tone: "warning", headline: "memory not relinked · no project here", open: true };
+				const r = await relink(store, oldPath, projectPath);
+				if (r.ok) {
+					relinkFrom = undefined;
+					counters = await store.readCounters();
+				}
+				updateStatus(ctx);
+				return r.ok
+					? { glyph: "◆", tone: "accent", headline: `project memory relinked · ${r.text}`, notes: ["entries apply from the next session"], open: true }
+					: { glyph: "◇", tone: "warning", headline: "memory not relinked", notes: [r.text], open: true };
+			},
 			setOff,
 			getCounters: () => counters,
 			getStore: () => store,
@@ -636,6 +714,9 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 }
 
 interface CommandDeps {
+	review(ctx: ExtensionContext): Promise<MemoryDisplay>;
+	undoReview(ctx: ExtensionContext): Promise<MemoryDisplay>;
+	relink(ctx: ExtensionContext, oldPath: string): Promise<MemoryDisplay>;
 	setOff(ctx: ExtensionContext, value: boolean): Promise<MemoryDisplay>;
 	getCounters(): Counters;
 	getStore(): Store;
@@ -647,7 +728,9 @@ interface CommandDeps {
 	refresh(ctx: ExtensionContext): Promise<void>;
 }
 
-const SUBCOMMANDS = ["list", "show", "renew", "forget", "restore", "off", "on"] as const;
+const SUBCOMMANDS = ["review", "undo-review", "list", "show", "renew", "forget", "restore", "relink", "off", "on"] as const;
+/** Subcommands that take no slug argument. */
+const BARE = new Set(["review", "undo-review", "off", "on"]);
 
 function describeEnd(entry: Entry): string {
 	if (!entry.expires) return "permanent";
@@ -657,10 +740,10 @@ function describeEnd(entry: Entry): string {
 
 function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 	pi.registerCommand("memory", {
-		description: "Memory status. Also: list [global|project], show <slug>, renew <slug>, forget <slug>, restore <slug> [version], off, on",
+		description: "Memory status. Also: review, undo-review, list [global|project], show <slug>, renew <slug>, forget <slug>, restore <slug> [version], relink <old-path>, off, on",
 		getArgumentCompletions: async (prefix) => {
 			const [sub, rest] = prefix.split(/\s+/, 2);
-			if (rest === undefined || sub === "off" || sub === "on") {
+			if (rest === undefined || BARE.has(sub ?? "") || sub === "relink") {
 				const items = SUBCOMMANDS.filter((s) => s.startsWith(sub ?? "")).map((s) => ({ value: s, label: s }));
 				return items.length > 0 ? items : null;
 			}
@@ -777,6 +860,24 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 						if (until) result = await restore(store, undefined, { slug: rest[0], version: rest[1], until }, deps.now());
 					}
 					deps.show(ctx, result.display);
+					await deps.refresh(ctx);
+					return;
+				}
+				case "review": {
+					if (ctx.hasUI) ctx.ui.notify("Memory review started. It reads past sessions with model calls outside this conversation.", "info");
+					deps.show(ctx, await deps.review(ctx));
+					return;
+				}
+				case "undo-review":
+					deps.show(ctx, await deps.undoReview(ctx));
+					await deps.refresh(ctx);
+					return;
+				case "relink": {
+					if (!rest[0]) {
+						ctx.ui.notify("Usage: /memory relink <old-path>", "warning");
+						return;
+					}
+					deps.show(ctx, await deps.relink(ctx, rest.join(" ")));
 					await deps.refresh(ctx);
 					return;
 				}

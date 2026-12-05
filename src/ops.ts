@@ -121,53 +121,81 @@ function computeExpiry(until: string | undefined, now: Date): { expires?: string
 	return { expires: iso(parsed.at), renewable: false };
 }
 
-export async function remember(store: Store, session: SessionInfo, params: RememberParams, now = new Date()): Promise<OpResult> {
-	if (store.readOnlyFormat) return rejected("memory was written by a newer version of this extension and is read-only");
+/** A checked new entry, ready to write. */
+export interface PreparedEntry {
+	scope: Scope;
+	slug: string;
+	path: string;
+	content: string;
+	body: string;
+	pending: boolean;
+	pendingReasons: string[];
+	evidence: Evidence;
+	expires?: string;
+	renewable: boolean;
+	condition?: string;
+}
+
+export interface PrepareOptions {
+	via?: "remember" | "review";
+	/** Entries to check against. Loaded from the store when omitted. */
+	entries?: Entry[];
+	/** Save as pending for this reason even when the quote rules would allow active. */
+	forcePending?: string;
+}
+
+/**
+ * Every check `remember` runs on a new entry, without writing: safety, the quote, context files,
+ * the slug, duplicates, and close matches. The review uses it too, so its entries pass the same rules.
+ */
+export async function prepareEntry(
+	store: Store,
+	session: SessionInfo,
+	params: RememberParams,
+	now: Date,
+	opts: PrepareOptions = {},
+): Promise<{ ok: true; entry: PreparedEntry } | { ok: false; result: OpResult }> {
+	const fail = (result: OpResult) => ({ ok: false as const, result });
 	const body = params.text.trim();
-	if (!body) return rejected("text is empty");
-	if (body.length > MAX_BODY_CHARS) return rejected(`text is ${body.length} characters; the limit is ${MAX_BODY_CHARS}. Say it shorter.`, body);
+	if (!body) return fail(rejected("text is empty"));
+	if (body.length > MAX_BODY_CHARS) return fail(rejected(`text is ${body.length} characters; the limit is ${MAX_BODY_CHARS}. Say it shorter.`, body));
 	const kind = (params.kind ?? "instruction") as Kind;
-	if (!KINDS.includes(kind)) return rejected(`kind must be one of ${KINDS.join(", ")}`, body);
+	if (!KINDS.includes(kind)) return fail(rejected(`kind must be one of ${KINDS.join(", ")}`, body));
 	const scope: Scope = params.scope ?? "project";
+	if (scope !== "project" && scope !== "global") return fail(rejected('scope must be "project" or "global"', body));
 	if (scope === "project" && !store.projectId) {
-		return rejected('there is no project here (the home directory has no project memory). Use scope "global" only if the user said this applies everywhere.', body);
+		return fail(rejected('there is no project here (the home directory has no project memory). Use scope "global" only if the user said this applies everywhere.', body));
 	}
 	const condition = params.condition?.trim() || undefined;
 	const paths = params.paths?.map((p) => p.trim()).filter(Boolean);
-
 	const unsafe =
 		checkStoredText({ text: body, title: params.title, condition, paths: paths?.join("\n") }, { injection: true }) ??
 		checkStoredText({ quote: params.quote }, { injection: false });
-	if (unsafe) return rejected(unsafe, body);
-
-	const verified = verifyQuote(session.branch, params.quote, { sessionId: session.sessionId, via: params.renews ? "restate" : "remember", body });
-	if (!verified.ok) return rejected(verified.reason, body);
-
-	const { entries } = await store.loadAll();
-
-	if (params.renews) return restate(store, entries, params, verified.evidence, now);
-
+	if (unsafe) return fail(rejected(unsafe, body));
+	const verified = verifyQuote(session.branch, params.quote, { sessionId: session.sessionId, via: opts.via ?? "remember", body });
+	if (!verified.ok) return fail(rejected(verified.reason, body));
+	const entries = opts.entries ?? (await store.loadAll()).entries;
 	const inContext = findInContextFiles(body, session.contextFiles);
-	if (inContext) return rejected(`a loaded context file already says this (${inContext.path}: "${inContext.line}")`, body);
+	if (inContext) return fail(rejected(`a loaded context file already says this (${inContext.path}: "${inContext.line}")`, body));
 
 	const slug = slugify(params.title);
-	if (!isValidSlug(slug)) return rejected("title must contain letters or digits", body);
+	if (!isValidSlug(slug)) return fail(rejected("title must contain letters or digits", body));
 	const taken = findActive(entries, slug);
 	if (taken) {
-		return {
+		return fail({
 			ok: false,
 			text: `Not saved: the slug "${slug}" is already used by this ${taken.scope} entry:\n${describe(taken)}\nIf the user restated it, call remember again with renews: "${slug}". Otherwise pick a different title.`,
 			display: { glyph: "◇", tone: "warning", headline: `memory not saved · "${slug}" already exists`, body, notes: [`existing: ${taken.body}`] },
-		};
+		});
 	}
 	const key = dedupeKey(body);
 	const duplicate = entries.find((e) => dedupeKey(e.body) === key);
 	if (duplicate) {
-		return {
+		return fail({
 			ok: false,
 			text: `Not saved: entry "${duplicate.slug}" already says exactly this. If the user restated it, call remember with renews: "${duplicate.slug}".`,
 			display: { glyph: "◇", tone: "warning", headline: `memory not saved · duplicate of ${duplicate.slug}`, body },
-		};
+		});
 	}
 	if (!params.distinct) {
 		const close = entries
@@ -176,17 +204,17 @@ export async function remember(store: Store, session: SessionInfo, params: Remem
 			.sort((a, b) => b.score - a.score)
 			.slice(0, 3);
 		if (close.length > 0) {
-			return {
+			return fail({
 				ok: false,
 				text: `Not saved yet: these existing entries are close.\n${close.map((x) => describe(x.e)).join("\n")}\nIf the user restated one of them, call remember again with renews: "<slug>". If this is a different instruction, call again with distinct: true.`,
-				display: { glyph: "◇", tone: "dim", headline: `memory not saved yet · ${close.length} close match${close.length === 1 ? "" : "es"}`, body },
-			};
+				display: { glyph: "◇", tone: "dim", headline: `memory not saved yet · ${close.length} close match${close.length === 1 ? "" : "es"}`, body, notes: close.map((x) => `close to ${x.e.slug}`) },
+			});
 		}
 	}
-
 	const expiry = computeExpiry(params.until, now);
-	if ("error" in expiry) return rejected(expiry.error, body);
+	if ("error" in expiry) return fail(rejected(expiry.error, body));
 
+	if (opts.forcePending) verified.pendingReasons.push(opts.forcePending);
 	const pending = verified.pendingReasons.length > 0;
 	const created = iso(now);
 	const fields: EntryFields = {
@@ -206,12 +234,35 @@ export async function remember(store: Store, session: SessionInfo, params: Remem
 		bodyHash: sha256(body),
 		evidence: [verified.evidence],
 	};
-	const path = store.entryPath(scope, slug);
+	return {
+		ok: true,
+		entry: {
+			scope,
+			slug,
+			path: store.entryPath(scope, slug),
+			content: serializeEntry(fields, body),
+			body,
+			pending,
+			pendingReasons: verified.pendingReasons,
+			evidence: verified.evidence,
+			expires: expiry.expires,
+			renewable: expiry.renewable,
+			condition,
+		},
+	};
+}
+
+export async function remember(store: Store, session: SessionInfo, params: RememberParams, now = new Date()): Promise<OpResult> {
+	if (store.readOnlyFormat) return rejected("memory was written by a newer version of this extension and is read-only");
+	if (params.renews) return rememberRestatement(store, session, params, now);
+	const prepared = await prepareEntry(store, session, params, now);
+	if (!prepared.ok) return prepared.result;
+	const { scope, slug, path, body, pending, evidence, condition } = prepared.entry;
 	const lock = await store.writeLock(scope);
 	try {
 		await store.ensureFormat();
 		// Another session may have taken the slug since the load above.
-		if (!(await atomicCreate(path, serializeEntry(fields, body)))) {
+		if (!(await atomicCreate(path, prepared.entry.content))) {
 			return rejected(`another session just saved an entry named "${slug}". Pick a different title or renew that one.`, body);
 		}
 	} finally {
@@ -219,10 +270,10 @@ export async function remember(store: Store, session: SessionInfo, params: Remem
 	}
 
 	const where = store.displayPath(path);
-	const quoteTime = new Date(verified.evidence.at ?? created).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-	const shape = { expires: expiry.expires, renewable: expiry.renewable, renewals: 0, condition };
+	const quoteTime = new Date(evidence.at ?? iso(now)).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+	const shape = { expires: prepared.entry.expires, renewable: prepared.entry.renewable, renewals: 0, condition };
 	if (pending) {
-		const reason = verified.pendingReasons.join("; ");
+		const reason = prepared.entry.pendingReasons.join("; ");
 		return {
 			ok: true,
 			text: `Saved as pending at ${where}: ${reason}. It is not active; the user confirms it in the next /memory review. Tell the user it is held for review and why.`,
@@ -242,6 +293,31 @@ export async function remember(store: Store, session: SessionInfo, params: Remem
 	};
 }
 
+/** `remember` with `renews`: checks the restatement's text and quote, then renews. */
+async function rememberRestatement(store: Store, session: SessionInfo, params: RememberParams, now: Date): Promise<OpResult> {
+	const body = params.text.trim();
+	if (!body) return rejected("text is empty");
+	if (body.length > MAX_BODY_CHARS) return rejected(`text is ${body.length} characters; the limit is ${MAX_BODY_CHARS}. Say it shorter.`, body);
+	const kind = (params.kind ?? "instruction") as Kind;
+	if (!KINDS.includes(kind)) return rejected(`kind must be one of ${KINDS.join(", ")}`, body);
+	const scope: Scope = params.scope ?? "project";
+	if (scope === "project" && !store.projectId) {
+		return rejected('there is no project here (the home directory has no project memory). Use scope "global" only if the user said this applies everywhere.', body);
+	}
+	const condition = params.condition?.trim() || undefined;
+	const paths = params.paths?.map((p) => p.trim()).filter(Boolean);
+
+	const unsafe =
+		checkStoredText({ text: body, title: params.title, condition, paths: paths?.join("\n") }, { injection: true }) ??
+		checkStoredText({ quote: params.quote }, { injection: false });
+	if (unsafe) return rejected(unsafe, body);
+
+	const verified = verifyQuote(session.branch, params.quote, { sessionId: session.sessionId, via: "restate", body });
+	if (!verified.ok) return rejected(verified.reason, body);
+	const { entries } = await store.loadAll();
+	return restate(store, entries, params, verified.evidence, now);
+}
+
 /** The user said an existing entry again: add the evidence and renew it. Not rate-limited. */
 async function restate(store: Store, entries: Entry[], params: RememberParams, evidence: Evidence, now: Date): Promise<OpResult> {
 	const slug = params.renews?.trim().toLowerCase() ?? "";
@@ -257,19 +333,17 @@ async function restate(store: Store, entries: Entry[], params: RememberParams, e
 		changes.renewable = expiry.renewable;
 		changes.lastRenewed = iso(now);
 		note = expiry.expires ? `now ends ${new Date(expiry.expires).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : "now permanent";
-	} else if (!entry.renewable) {
-		note = "kept its fixed end; restate with a new until to change it";
-	} else {
+	} else if (entry.renewable) {
 		const next = renew({ expires: entry.expires, renewals: entry.renewals, lastRenewed: entry.lastRenewed }, now);
 		changes.expires = next.expires;
 		changes.renewals = next.renewals;
 		changes.lastRenewed = next.lastRenewed;
 		const total = RENEWAL_WINDOWS_DAYS.length;
-		note = next.expires
-			? `now ends ${new Date(next.expires).toLocaleDateString("en-US", { month: "short", day: "numeric" })} · renewal ${next.renewals} of ${total}`
-			: next.renewals >= total
-				? "now permanent"
-				: "permanent";
+		if (next.expires) note = `now ends ${new Date(next.expires).toLocaleDateString("en-US", { month: "short", day: "numeric" })} · renewal ${next.renewals} of ${total}`;
+		else if (next.renewals >= total) note = "now permanent";
+		else note = "permanent";
+	} else {
+		note = "kept its fixed end; restate with a new until to change it";
 	}
 	if (params.condition?.trim()) changes.condition = params.condition.trim();
 
@@ -520,7 +594,9 @@ function entryHits(candidates: Array<{ entry: Entry; source: RecallHit["source"]
 		if (score === 0) continue;
 		hits.push({ source, slug: entry.slug, scope: entry.scope, path: store.displayPath(entry.path), status, snippet: entry.body, score });
 	}
-	return hits.sort((a, b) => b.score - a.score || (a.source === b.source ? 0 : a.source === "entry" ? -1 : 1) || a.slug.localeCompare(b.slug));
+	// Active entries before archived ones on equal scores.
+	const sourceRank = (h: RecallHit) => (h.source === "entry" ? 0 : 1);
+	return hits.sort((a, b) => b.score - a.score || sourceRank(a) - sourceRank(b) || a.slug.localeCompare(b.slug));
 }
 
 async function recallAround(ref: string, opts: RecallOptions): Promise<{ hits: RecallHit[]; text: string; display: MemoryDisplay }> {
@@ -691,15 +767,17 @@ export async function renewEntry(store: Store, params: { slug: string; until?: s
 		if ("error" in expiry) return rejected(expiry.error);
 		Object.assign(changes, { expires: expiry.expires, renewable: expiry.renewable, lastRenewed: iso(now) });
 		note = endsNote({ ...entry, ...expiry });
-	} else if (!entry.expires) {
-		return { ok: true, text: `"${slug}" is permanent.`, display: { glyph: "○", tone: "dim", headline: `${entry.scope} memory already permanent · ${where}`, open: true } };
-	} else if (!entry.renewable) {
-		return {
-			ok: false,
-			text: `"${slug}" has a fixed end the user chose (${entry.expires}). It needs a new end.`,
-			display: { glyph: "◇", tone: "warning", headline: "memory not renewed · needs a new end date", body: entry.body },
-		};
 	} else {
+		if (entry.expires === undefined) {
+			return { ok: true, text: `"${slug}" is permanent.`, display: { glyph: "○", tone: "dim", headline: `${entry.scope} memory already permanent · ${where}`, open: true } };
+		}
+		if (entry.renewable === false) {
+			return {
+				ok: false,
+				text: `"${slug}" has a fixed end the user chose (${entry.expires}). It needs a new end.`,
+				display: { glyph: "◇", tone: "warning", headline: "memory not renewed · needs a new end date", body: entry.body },
+			};
+		}
 		const next = renew({ expires: entry.expires, renewals: entry.renewals, lastRenewed: entry.lastRenewed }, now);
 		Object.assign(changes, { expires: next.expires, renewals: next.renewals, lastRenewed: next.lastRenewed });
 		note = next.expires ? `${endsNote({ ...entry, expires: next.expires })} · renewal ${next.renewals} of ${RENEWAL_WINDOWS_DAYS.length}` : "now permanent";

@@ -114,6 +114,16 @@ function typedMarkers(branch: BranchEntry[]): Map<number, boolean> {
 	return typed;
 }
 
+/** IDs of the user messages on the branch that the user typed. */
+export function typedMessageIds(branch: BranchEntry[]): Set<string> {
+	const ids = new Set<string>();
+	for (const [index, typed] of typedMarkers(branch)) {
+		const id = branch[index]?.id;
+		if (typed && id) ids.add(id);
+	}
+	return ids;
+}
+
 export interface VerifyOptions {
 	sessionId: string;
 	via: Evidence["via"];

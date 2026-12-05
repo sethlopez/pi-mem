@@ -592,3 +592,95 @@ describe("records, transcripts, and flags", () => {
 		}
 	});
 });
+
+describe("review", () => {
+	const RULE = "from now on, run the formatter before every commit in this repo";
+
+	/** Five past sessions of three messages each; the third holds a rule nobody saved. */
+	async function fiveSessions(h: Awaited<ReturnType<typeof createHarness>>) {
+		const ids: string[] = [];
+		for (let s = 0; s < 5; s++) {
+			if (s > 0) {
+				await h.runtime.newSession();
+				await h.bind();
+			}
+			ids.push(h.runtime.session.sessionManager.getSessionId());
+			const messages = s === 2 ? ["tidy the readme", RULE, "thanks"] : [`task ${s} part one`, `task ${s} part two`, `task ${s} done`];
+			for (const m of messages) await h.runtime.session.prompt(m);
+		}
+		await h.runtime.newSession();
+		await h.bind();
+		return ids;
+	}
+
+	/** A fake review model: proposes the rule when the transcript shows it, else nothing. */
+	function reviewer(request: { messages: Array<{ role: string; content?: unknown }> }): string {
+		const user = request.messages.find((m) => m.role === "user");
+		const text = typeof user?.content === "string" ? user.content : JSON.stringify(user?.content ?? "");
+		if (!text.includes(RULE)) return '{"entries":[],"renewals":[]}';
+		return JSON.stringify({ entries: [{ title: "Format before commit", text: "Run the formatter before every commit.", quote: RULE, kind: "instruction" }], renewals: [] });
+	}
+
+	it("reminds at the threshold, finds the missed entry across five sessions, shows its evidence, and undo restores every file", async () => {
+		const h = await createHarness();
+		try {
+			await fiveSessions(h);
+			assert.ok(h.notices.some((n) => /Memory review due: 5 unreviewed sessions/.test(n)), h.notices.join("\n"));
+			const proj = await projectDir(h);
+			assert.equal(JSON.parse(readFileSync(join(proj, "counters.json"), "utf8")).sessions, 5);
+			const before = new Map(readdirSync(proj).map((n) => [n, existsSync(join(proj, n))]));
+
+			const asked = h.requests.length;
+			h.respond(...Array.from({ length: 5 }, () => reviewer));
+			await h.runtime.session.prompt("/memory review");
+			assert.equal(h.requests.length - asked, 5, "one model call per session");
+			// The review calls never enter this conversation.
+			assert.equal(h.runtime.session.sessionManager.getEntries().filter((e) => e.type === "message").length, 0);
+
+			const entry = readFileSync(join(proj, "entries", "format-before-commit.md"), "utf8");
+			assert.match(entry, /status: active/);
+			assert.match(entry, new RegExp(`via: review[\\s\\S]*quote: ${RULE.replace(/,/g, ",")}`));
+			const display = h.runtime.session.sessionManager.getEntries().filter((e) => e.type === "custom" && e.customType === "pi-mem/display").at(-1);
+			const notes = ((display as { data?: { headline: string; notes: string[] } }).data?.notes ?? []).join("\n");
+			assert.match((display as { data: { headline: string } }).data.headline, /memory review · 5 sessions, 1 saved/);
+			assert.match(notes, new RegExp(`you said: "${RULE}" \\(session [0-9a-f]{8}`));
+			assert.equal(JSON.parse(readFileSync(join(proj, "counters.json"), "utf8")).sessions, 0);
+			assert.equal(Object.keys(JSON.parse(readFileSync(join(proj, "reviews.json"), "utf8")).sessions).length, 5);
+
+			await h.runtime.session.prompt("/memory undo-review");
+			assert.equal(existsSync(join(proj, "entries", "format-before-commit.md")), false);
+			assert.equal(existsSync(join(proj, "reviews.json")), before.get("reviews.json") ?? false);
+			assert.equal(JSON.parse(readFileSync(join(proj, "counters.json"), "utf8")).sessions, 5);
+		} finally {
+			await h.dispose();
+		}
+	});
+
+	it("only proposes in print mode", async () => {
+		const h = await createHarness();
+		try {
+			await fiveSessions(h);
+			await h.runtime.newSession();
+			await h.bind("print");
+			h.respond(...Array.from({ length: 5 }, () => reviewer));
+			const out: string[] = [];
+			const write = process.stdout.write.bind(process.stdout);
+			process.stdout.write = ((chunk: string) => {
+				out.push(String(chunk));
+				return true;
+			}) as typeof process.stdout.write;
+			try {
+				await h.runtime.session.prompt("/memory review");
+			} finally {
+				process.stdout.write = write;
+			}
+			const proj = await projectDir(h);
+			assert.equal(existsSync(join(proj, "entries", "format-before-commit.md")), false);
+			assert.equal(existsSync(join(proj, "reviews.json")), false);
+			assert.match(out.join(""), /proposals only/);
+			assert.match(out.join(""), /\+ saved project format-before-commit/);
+		} finally {
+			await h.dispose();
+		}
+	});
+});

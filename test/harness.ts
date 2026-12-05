@@ -20,6 +20,9 @@ export interface Request {
 	messages: Array<{ role: string; sections?: Record<string, string | null>; content?: unknown }>;
 }
 
+/** A text reply, one tool call, or a text reply built from the request, for one-off model calls. */
+export type Step = string | { tool: string; args: JsonObject } | ((request: Request) => string);
+
 export interface Harness {
 	dir: string;
 	cwd: string;
@@ -32,7 +35,7 @@ export interface Harness {
 	/** What the next confirm dialogs answer. Defaults to false. */
 	confirmAnswer: boolean;
 	/** Queue the next model responses. A string is a text reply; an object is one tool call. */
-	respond(...steps: Array<string | { tool: string; args: JsonObject }>): void;
+	respond(...steps: Array<Step>): void;
 	bind(mode?: "tui" | "print"): Promise<void>;
 	dispose(): Promise<void>;
 }
@@ -89,12 +92,13 @@ export async function createHarness(opts: { contextFile?: string; now?: () => Da
 	const requests: Request[] = [];
 	const notices: string[] = [];
 	const confirms: Array<{ title: string; message: string }> = [];
-	const queue: Array<() => AssistantMessage> = [];
+	const queue: Array<(request: Request) => AssistantMessage> = [];
 	faux.setResponses(
-		Array.from({ length: 200 }, () => (context: unknown) => {
-			requests.push(structuredClone(context) as Request);
+		Array.from({ length: 400 }, () => (context: unknown) => {
+			const request = structuredClone(context) as Request;
+			requests.push(request);
 			const next = queue.shift();
-			return next ? next() : fauxAssistantMessage("ok");
+			return next ? next(request) : fauxAssistantMessage("ok");
 		}),
 	);
 	const extension = createMemoryExtension({ root: opts.root ?? memoryRoot, settingsPath: join(agentDir, "settings.json"), now: opts.now });
@@ -125,9 +129,10 @@ export async function createHarness(opts: { contextFile?: string; now?: () => Da
 		confirmAnswer: false,
 		respond(...steps) {
 			for (const step of steps) {
-				queue.push(() =>
-					typeof step === "string" ? fauxAssistantMessage(step) : fauxAssistantMessage(fauxToolCall(step.tool, step.args), { stopReason: "toolUse" }),
-				);
+				queue.push((request) => {
+					if (typeof step === "function") return fauxAssistantMessage(step(request));
+					return typeof step === "string" ? fauxAssistantMessage(step) : fauxAssistantMessage(fauxToolCall(step.tool, step.args), { stopReason: "toolUse" });
+				});
 			}
 		},
 		async bind(mode = "tui") {

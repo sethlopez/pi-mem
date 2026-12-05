@@ -1,0 +1,353 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { markerHash } from "../src/quote.ts";
+import { relink, relinkCandidate } from "../src/relink.ts";
+import { type AskModel, eligibleSessions, parseProposals, reviewPrompt, runReview, transcriptText, undoReview } from "../src/review.ts";
+import { reachedThresholds, readSettings } from "../src/settings.ts";
+import { loadSession } from "../src/sessionfile.ts";
+import { Store, writeMetaFile } from "../src/store.ts";
+
+const NOW = new Date("2026-12-05T10:00:00Z");
+
+type Item = [id: string, role: "user" | "assistant" | "toolResult", text: string, typed?: boolean];
+
+/** A pi-style session file whose messages form one chain. Typed user messages get an input marker. */
+function writeSession(dir: string, id: string, items: Item[], opts: { counted?: boolean; at?: string; cwd?: string } = {}): string {
+	mkdirSync(dir, { recursive: true });
+	const at = opts.at ?? "2026-12-01T10:00:00.000Z";
+	const lines: string[] = [JSON.stringify({ type: "session", version: 3, id, timestamp: at, cwd: opts.cwd ?? "/p" })];
+	let parent: string | null = null;
+	let n = 0;
+	const push = (entry: Record<string, unknown>) => {
+		const eid = (entry.id as string | undefined) ?? `x${String(n++).padStart(7, "0")}`;
+		lines.push(JSON.stringify({ type: entry.type, id: eid, parentId: parent, timestamp: at, ...entry }));
+		parent = eid;
+	};
+	for (const [eid, role, text, typed = true] of items) {
+		if (role === "user" && typed) push({ type: "custom", customType: "pi-mem/input", data: { source: "interactive", hash: markerHash(text) } });
+		const content = role === "user" ? text : [{ type: "text", text }];
+		push({ type: "message", id: eid, message: { role, content, ...(role === "assistant" ? { usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0 } } : {}) } });
+	}
+	if (opts.counted) push({ type: "custom", customType: "pi-mem/counted", data: {} });
+	const file = join(dir, `${id}.jsonl`);
+	writeFileSync(file, `${lines.join("\n")}\n`);
+	return file;
+}
+
+function setup() {
+	const root = mkdtempSync(join(tmpdir(), "pimem-review-"));
+	const store = new Store(root, "proj", "proj");
+	mkdirSync(store.scopeDir("project"), { recursive: true });
+	return { root, store, sessions: join(root, "sessions") };
+}
+
+function listSession(store: Store, line: Record<string, unknown>) {
+	const path = store.sessionsPath();
+	writeFileSync(path, `${existsSync(path) ? readFileSync(path, "utf8") : ""}${JSON.stringify(line)}\n`);
+}
+
+const CHAT: Item[] = [
+	["u1", "user", "fix the failing build"],
+	["a1", "assistant", "Done. Should I keep using npm?"],
+	["u2", "user", "from now on always use pnpm in this repo, never npm"],
+	["a2", "assistant", "Understood."],
+	["u3", "user", "thanks"],
+];
+
+function fakeAsk(replies: Array<string | ((user: string) => string)>): AskModel & { prompts: string[] } {
+	const prompts: string[] = [];
+	const ask = (async (_system: string, user: string) => {
+		prompts.push(user);
+		const next = replies.shift() ?? '{"entries":[],"renewals":[]}';
+		return { text: typeof next === "function" ? next(user) : next, inputTokens: 1000 };
+	}) as AskModel & { prompts: string[] };
+	ask.prompts = prompts;
+	return ask;
+}
+
+const PNPM = JSON.stringify({ entries: [{ title: "Use pnpm", text: "Use pnpm, not npm, in this repo.", quote: "from now on always use pnpm in this repo, never npm", kind: "instruction" }], renewals: [] });
+
+function reviewOpts(ask: AskModel, extra: Partial<Parameters<typeof runReview>[1]> = {}): Parameters<typeof runReview>[1] {
+	return { ask, mode: "apply", now: NOW, minMessages: 3, tokenBudget: 200_000, contextWindow: 200_000, contextFiles: () => [], ...extra };
+}
+
+describe("settings and reminder", () => {
+	it("reads the memory key, with defaults for anything missing or invalid", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pimem-set-"));
+		const path = join(dir, "settings.json");
+		writeFileSync(path, JSON.stringify({ memory: { reminder: { sessions: 3, flags: "x" }, review: { model: "anthropic/claude-haiku", autoApply: false, minMessages: 5 } } }));
+		const s = readSettings(path);
+		assert.equal(s.reminder.sessions, 3);
+		assert.equal(s.reminder.flags, 10);
+		assert.equal(s.review.model, "anthropic/claude-haiku");
+		assert.equal(s.review.autoApply, false);
+		assert.equal(s.review.minMessages, 5);
+		assert.equal(readSettings(join(dir, "missing.json")).review.autoApply, true);
+	});
+
+	it("names the thresholds the counters reach", () => {
+		const t = { sessions: 5, flags: 10, tokens: 500_000 };
+		assert.deepEqual(reachedThresholds({ sessions: 4, flags: 9, tokens: 1 }, t), []);
+		assert.deepEqual(reachedThresholds({ sessions: 5, flags: 0, tokens: 600_000 }, t), ["5 unreviewed sessions", "600K session tokens"]);
+	});
+});
+
+describe("review input", () => {
+	it("lists eligible sessions oldest first, skipping sub-agents, off, current, reviewed, and fileless ones", async () => {
+		const { store } = setup();
+		for (const [session, extra] of [
+			["b", { started: "2026-12-02T00:00:00Z" }],
+			["a", { started: "2026-12-01T00:00:00Z" }],
+			["sub", { subagent: true }],
+			["off", {}],
+			["cur", {}],
+			["done", {}],
+		] as const) listSession(store, { session, file: `/f/${session}.jsonl`, ...extra });
+		listSession(store, { session: "nofile" });
+		listSession(store, { session: "off", off: true });
+		writeFileSync(store.reviewsPath(), store.reviewsText(new Map([["done", { at: NOW.toISOString() }]])));
+		const list = await eligibleSessions(store, { current: "cur" });
+		assert.deepEqual(list.map((s) => s.session), ["a", "b"]);
+	});
+
+	it("reads the active branch and marks which user messages were typed", async () => {
+		const { sessions } = setup();
+		const file = writeSession(sessions, "s1", [...CHAT.slice(0, 2), ["u9", "user", "an extension sent this", false], ["t1", "toolResult", "x".repeat(2000)]]);
+		const loaded = await loadSession(file);
+		assert.ok(loaded);
+		assert.equal(loaded.userMessages, 2);
+		assert.equal(loaded.tokens, 120);
+		const { text } = transcriptText(loaded.branch, 100_000);
+		assert.match(text, /\[user u1, typed\]\nfix the failing build/);
+		assert.match(text, /\[user u9, not typed by the user\]/);
+		assert.match(text, /\[tool output\] x{300}…/);
+		assert.doesNotMatch(text, /x{301}/);
+	});
+
+	it("keeps the start and end of a long session", () => {
+		const branch = Array.from({ length: 200 }, (_, i) => ({ type: "message", id: `m${i}`, timestamp: "", message: { role: "assistant", content: [{ type: "text", text: `reply ${i} ${"y".repeat(100)}` }] } }));
+		const { text, cut } = transcriptText(branch, 5_000);
+		assert.ok(cut);
+		assert.match(text, /reply 0 /);
+		assert.match(text, /reply 199 /);
+		assert.match(text, /middle of the session left out/);
+	});
+
+	it("parses a reply with or without a fence and drops incomplete items", () => {
+		const p = parseProposals(`Here:\n\`\`\`json\n{"entries":[{"title":"A","text":"Do A.","quote":"always do A"},{"title":"no quote","text":"x"}],"renewals":[{"slug":"Use-Pnpm"},{}]}\n\`\`\``);
+		assert.equal(p.entries.length, 1);
+		assert.deepEqual(p.renewals, [{ slug: "use-pnpm" }]);
+		assert.throws(() => parseProposals("nothing to report"));
+	});
+
+	it("puts existing entries, flags, and context files in the prompt", async () => {
+		const { store } = setup();
+		mkdirSync(store.entriesDir("project"), { recursive: true });
+		writeFileSync(store.entryPath("project", "use-tabs"), "Indent with tabs.\n");
+		const prompt = reviewPrompt({
+			entries: (await store.loadAll()).entries,
+			branch: [],
+			flags: [{ note: "maybe tabs", message: "u1" }],
+			contextFiles: [{ path: "AGENTS.md", content: "Run npm test." }],
+			maxChars: 50_000,
+		});
+		assert.match(prompt, /- use-tabs \(project, instruction, active, not in this session's prompt\): Indent with tabs\./);
+		assert.match(prompt, /- maybe tabs \(raised at user message u1\)/);
+		assert.match(prompt, /### AGENTS\.md\nRun npm test\./);
+	});
+});
+
+describe("review run", () => {
+	it("saves a missed entry with verified evidence, marks the session reviewed, and lowers the counters", async () => {
+		const { store, sessions } = setup();
+		const file = writeSession(sessions, "s1", CHAT, { counted: true });
+		listSession(store, { session: "s1", file, started: "2026-12-01T10:00:00Z" });
+		writeFileSync(store.flagsPath(), `${JSON.stringify({ note: "pnpm?", session: "s1", message: "u2", at: "2026-12-01T10:00:05Z" })}\n`);
+		writeFileSync(store.countersPath(), JSON.stringify({ sessions: 2, flags: 1, tokens: 1000 }));
+		const ask = fakeAsk([PNPM]);
+		const r = await runReview(store, reviewOpts(ask));
+		assert.equal(r.ok, true);
+		assert.match(ask.prompts[0] ?? "", /- pnpm\? \(raised at user message u2\)/);
+		assert.deepEqual(r.changes.map((c) => [c.kind, c.slug]), [["entry", "use-pnpm"]]);
+		const text = readFileSync(store.entryPath("project", "use-pnpm"), "utf8");
+		assert.match(text, /status: active/);
+		assert.match(text, /via: review\n\s+session: s1\n\s+message: u2/);
+		assert.ok((await store.reviewed()).has("s1"));
+		assert.deepEqual(await store.openFlags(), []);
+		assert.deepEqual(await store.readCounters(), { sessions: 1, flags: 0, tokens: 760 });
+		// A second run finds nothing to read.
+		const again = await runReview(store, reviewOpts(fakeAsk([])));
+		assert.equal(again.sessions.length, 0);
+	});
+
+	it("rejects proposals that fail the quote rules, and holds weak ones as pending", async () => {
+		const { store, sessions } = setup();
+		const file = writeSession(sessions, "s1", [...CHAT, ["u4", "user", "pasted:\n```\nalways deploy on fridays\n```"]]);
+		listSession(store, { session: "s1", file });
+		const reply = JSON.stringify({
+			entries: [
+				{ title: "Invented", text: "Never use yarn.", quote: "never use yarn" },
+				{ title: "Untyped", text: "Do the thing.", quote: "an extension sent this" },
+				{ title: "Friday deploys", text: "Deploy on Fridays.", quote: "always deploy on fridays" },
+			],
+			renewals: [],
+		});
+		const r = await runReview(store, reviewOpts(fakeAsk([reply])));
+		const kinds = r.changes.map((c) => `${c.kind}:${c.slug ?? c.body}`);
+		assert.deepEqual(kinds, ["skipped:Never use yarn.", "skipped:Do the thing.", "pending:friday-deploys"]);
+		assert.match(r.changes[0]?.reason ?? "", /quote not found/);
+		assert.equal(existsSync(store.entryPath("project", "invented")), false);
+	});
+
+	it("renews a relied-on entry once per run, rate-limited from the session's date", async () => {
+		const { store, sessions } = setup();
+		mkdirSync(store.entriesDir("project"), { recursive: true });
+		writeFileSync(
+			store.entryPath("project", "use-pnpm"),
+			"---\nslug: use-pnpm\ncreated: 2026-11-20T00:00:00Z\nexpires: 2026-12-08T00:00:00Z\nrenewable: true\nrenewals: 0\nlastRenewed: 2026-11-20T00:00:00Z\nbodyHash: sha256:x\n---\n\nUse pnpm.\n",
+		);
+		for (const id of ["s1", "s2"]) listSession(store, { session: id, file: writeSession(sessions, id, CHAT, { at: "2026-12-03T10:00:00.000Z" }), started: `2026-12-0${id === "s1" ? 1 : 2}T00:00:00Z` });
+		const renewal = '{"entries":[],"renewals":[{"slug":"use-pnpm","why":"the assistant used pnpm"}]}';
+		const r = await runReview(store, reviewOpts(fakeAsk([renewal, renewal])));
+		assert.equal(r.changes.filter((c) => c.kind === "renewal").length, 1);
+		const entry = (await store.loadAll()).entries[0];
+		assert.equal(entry?.renewals, 1);
+		// The first window, 7 days, from the session's last message.
+		assert.equal(entry?.expires, "2026-12-10T10:00:00Z");
+	});
+
+	it("proposes without changing anything in dry-run mode, and holds everything as pending without autoApply", async () => {
+		const { store, sessions } = setup();
+		listSession(store, { session: "s1", file: writeSession(sessions, "s1", CHAT) });
+		const dry = await runReview(store, reviewOpts(fakeAsk([PNPM]), { mode: "dry-run" }));
+		assert.deepEqual(dry.changes.map((c) => c.kind), ["entry"]);
+		assert.equal(existsSync(store.entryPath("project", "use-pnpm")), false);
+		assert.equal((await store.reviewed()).size, 0);
+		assert.equal(existsSync(store.reviewRunsDir()), false);
+
+		const held = await runReview(store, reviewOpts(fakeAsk([PNPM]), { mode: "propose-pending" }));
+		assert.deepEqual(held.changes.map((c) => c.kind), ["pending"]);
+		assert.match(readFileSync(store.entryPath("project", "use-pnpm"), "utf8"), /status: pending/);
+	});
+
+	it("stops at the token budget and leaves the rest for the next run", async () => {
+		const { store, sessions } = setup();
+		for (const id of ["s1", "s2", "s3"]) listSession(store, { session: id, file: writeSession(sessions, id, CHAT), started: `2026-12-0${id.slice(1)}T00:00:00Z` });
+		const r = await runReview(store, reviewOpts(fakeAsk([]), { tokenBudget: 1_500 }));
+		assert.equal(r.stoppedBy, "budget");
+		assert.equal(r.sessions.length, 1);
+		assert.equal(r.remaining, 2);
+	});
+
+	it("leaves a session unreviewed when the model call or its reply fails", async () => {
+		const { store, sessions } = setup();
+		listSession(store, { session: "s1", file: writeSession(sessions, "s1", CHAT) });
+		const r = await runReview(store, reviewOpts(fakeAsk(["I could not decide."])));
+		assert.match(r.sessions[0]?.error ?? "", /no JSON object/);
+		assert.equal((await store.reviewed()).size, 0);
+		assert.equal(r.remaining, 1);
+	});
+
+	it("refuses while another review holds the lock", async () => {
+		const { store } = setup();
+		mkdirSync(join(store.root, "locks"), { recursive: true });
+		writeFileSync(store.reviewLockPath(), JSON.stringify({ pid: process.pid, at: Date.now() }));
+		const r = await runReview(store, reviewOpts(fakeAsk([])));
+		assert.match(r.refused ?? "", /another pi session/);
+	});
+});
+
+describe("undo and recovery", () => {
+	it("undo restores every changed file, removes added ones, and gives the counters back", async () => {
+		const { store, sessions } = setup();
+		mkdirSync(store.entriesDir("project"), { recursive: true });
+		const pnpmOld = "---\nslug: use-pnpm\ncreated: 2026-11-20T00:00:00Z\nexpires: 2026-12-08T00:00:00Z\nrenewable: true\nrenewals: 0\nlastRenewed: 2026-11-20T00:00:00Z\nbodyHash: sha256:x\n---\n\n# my note\nUse pnpm.\n";
+		writeFileSync(store.entryPath("project", "use-pnpm"), pnpmOld);
+		listSession(store, { session: "s1", file: writeSession(sessions, "s1", [["u1", "user", "from now on, always run the linter before committing"], ["a1", "assistant", "ok"], ["u2", "user", "a"], ["u3", "user", "b"]], { counted: true, at: "2026-12-03T10:00:00.000Z" }) });
+		writeFileSync(store.countersPath(), JSON.stringify({ sessions: 1, flags: 0, tokens: 200 }));
+		const reply = JSON.stringify({ entries: [{ title: "Lint first", text: "Run the linter before committing.", quote: "from now on, always run the linter before committing" }], renewals: [{ slug: "use-pnpm" }] });
+		const r = await runReview(store, reviewOpts(fakeAsk([reply])));
+		assert.deepEqual(r.changes.map((c) => c.kind), ["entry", "renewal"]);
+		assert.deepEqual(await store.readCounters(), { sessions: 0, flags: 0, tokens: 80 });
+
+		const undo = await undoReview(store, NOW);
+		assert.equal(undo.ok, true);
+		assert.equal(readFileSync(store.entryPath("project", "use-pnpm"), "utf8"), pnpmOld);
+		assert.equal(existsSync(store.entryPath("project", "lint-first")), false);
+		assert.equal(existsSync(store.reviewsPath()), false);
+		assert.deepEqual(await store.readCounters(), { sessions: 1, flags: 0, tokens: 200 });
+		assert.equal((await undoReview(store, NOW)).reason, "no review run to undo");
+	});
+
+	it("undoes runs newest first", async () => {
+		const { store, sessions } = setup();
+		listSession(store, { session: "s1", file: writeSession(sessions, "s1", CHAT), started: "2026-12-01T00:00:00Z" });
+		await runReview(store, reviewOpts(fakeAsk([PNPM]), { now: new Date("2026-12-05T10:00:00Z") }));
+		listSession(store, { session: "s2", file: writeSession(sessions, "s2", [["v1", "user", "always write tests in node:test, not jest"], ["v2", "user", "x"], ["v3", "user", "y"]]) });
+		const second = JSON.stringify({ entries: [{ title: "Node test", text: "Write tests with node:test, not jest.", quote: "always write tests in node:test, not jest" }], renewals: [] });
+		await runReview(store, reviewOpts(fakeAsk([second]), { now: new Date("2026-12-05T11:00:00Z") }));
+		assert.equal((await undoReview(store, NOW)).run, "20261205T110000Z");
+		assert.ok(existsSync(store.entryPath("project", "use-pnpm")));
+		assert.equal(existsSync(store.entryPath("project", "node-test")), false);
+		assert.equal((await undoReview(store, NOW)).run, "20261205T100000Z");
+		assert.equal(existsSync(store.entryPath("project", "use-pnpm")), false);
+	});
+
+	it("finishes a crashed run from its journal without a model call, and nothing applies twice", async () => {
+		const { store, sessions } = setup();
+		listSession(store, { session: "s1", file: writeSession(sessions, "s1", CHAT, { counted: true }) });
+		writeFileSync(store.countersPath(), JSON.stringify({ sessions: 1, flags: 0, tokens: 120 }));
+		// A run that recorded its proposals, saved the entry, and died before marking the session reviewed.
+		const dir = join(store.reviewRunsDir(), "20261204T100000Z");
+		mkdirSync(dir, { recursive: true });
+		const proposals = JSON.parse(PNPM);
+		writeFileSync(
+			join(dir, "journal.jsonl"),
+			[
+				{ type: "start", run: "20261204T100000Z", at: "2026-12-04T10:00:00Z", mode: "apply" },
+				{ type: "proposals", session: "s1", proposals, base: "2026-12-01T10:00:00Z", tokens: 900 },
+				{ type: "backup", session: "s1", path: store.entryPath("project", "use-pnpm") },
+			]
+				.map((l) => JSON.stringify(l))
+				.join("\n") + "\n",
+		);
+		mkdirSync(store.entriesDir("project"), { recursive: true });
+		writeFileSync(store.entryPath("project", "use-pnpm"), "half-written\n");
+
+		const ask = fakeAsk([]);
+		const r = await runReview(store, reviewOpts(ask));
+		assert.deepEqual(r.recovered, { run: "20261204T100000Z", session: "s1" });
+		assert.equal(ask.prompts.length, 0);
+		assert.match(readFileSync(store.entryPath("project", "use-pnpm"), "utf8"), /via: review/);
+		assert.ok((await store.reviewed()).has("s1"));
+		assert.deepEqual(await store.readCounters(), { sessions: 0, flags: 0, tokens: 0 });
+		assert.equal(readdirSync(store.entriesDir("project")).length, 1);
+	});
+});
+
+describe("relink", () => {
+	it("offers and moves memory left under a path that no longer exists", async () => {
+		const { root } = setup();
+		const oldStore = new Store(root, "Users-me-old-repo");
+		mkdirSync(oldStore.entriesDir("project"), { recursive: true });
+		writeFileSync(oldStore.entryPath("project", "use-pnpm"), "Use pnpm.\n");
+		await writeMetaFile(oldStore, "Users-me-old-repo", { root: "/Users/me/old/repo", rootCommit: "abc", aliases: [] });
+		const store = new Store(root, "Users-me-new-repo");
+		const candidate = await relinkCandidate(store, "abc");
+		assert.equal(candidate?.id, "Users-me-old-repo");
+		assert.equal(await relinkCandidate(store, "other"), undefined);
+
+		const r = await relink(store, "/Users/me/old/repo", "/Users/me/new/repo");
+		assert.equal(r.ok, true);
+		assert.ok(existsSync(store.entryPath("project", "use-pnpm")));
+		assert.equal(existsSync(join(root, "projects", "Users-me-old-repo")), false);
+		const meta = JSON.parse(readFileSync(store.metaPath("Users-me-new-repo"), "utf8"));
+		assert.deepEqual(meta, { root: "/Users/me/new/repo", rootCommit: "abc", aliases: ["/Users/me/old/repo"] });
+		// Now this project has memory: no offer, and a second relink refuses.
+		assert.equal(await relinkCandidate(store, "abc"), undefined);
+		assert.equal((await relink(store, "/Users/me/old/repo", "/Users/me/new/repo")).ok, false);
+	});
+});

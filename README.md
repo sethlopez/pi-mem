@@ -6,7 +6,8 @@ inside a repository, and never changes the system prompt in the middle of a conv
 Phases 1 to 4 of the design plan are built: the store, the snapshot, the `remember`, `forget`,
 `restore`, `recall`, `record`, and `flag` tools, the safety checks, the `/memory` commands,
 citation-driven renewal, path-scoped delivery through tool results, search over past session
-transcripts, and the review queue's bookkeeping. The review itself is the last phase.
+transcripts, and the review queue's bookkeeping. Of phase 5, the review engine is built: it saves
+missed entries and renews relied-on ones, with undo. The digest, merges, and promotions are not.
 
 ## Install
 
@@ -66,7 +67,23 @@ Run `npm install` in this directory first.
 - **Review bookkeeping.** Each session appends one line to the project's `sessions.jsonl` at
   start, marked `subagent` when headless. In the TUI, `counters.json` counts sessions with at
   least 3 user messages, flags, and new tokens, updated at `turn_end` under a short lock. The
-  footer shows them.
+  footer shows them. Once per session, crossing a threshold (5 sessions, 10 flags, or 500K
+  tokens) shows a notification.
+- **Review.** `/memory review` reads unreviewed sessions oldest first, one model call each,
+  outside the conversation, until its token budget is spent. Sub-agent sessions, sessions marked
+  `/memory off`, the current session, and sessions under 3 user messages are skipped. The model
+  sees the active branch (tool output cut to excerpts), which user messages were typed, the
+  session's flags, the existing entries, and the context files. It proposes entries the user
+  scoped beyond a task, and renewals for entries the session relied on. Every proposed entry goes
+  through the same checks as `remember`, including the quote. Renewals are rate-limited from the
+  session's date, at most one per entry per run. The session then goes into `reviews.json`, its
+  flags are cleared, and the counters drop. Every changed file is backed up first under
+  `archive/reviews/<project>/<run>/` with a journal, so `/memory undo-review` puts back each run,
+  newest first, and a crashed run is finished from its journal at the next review. In print,
+  json, and rpc mode the review only lists what it would do.
+- **Moved repositories.** `meta.json` records the root commit. When a new project ID has no
+  memory and an old one with the same root commit points at a path that no longer exists, the
+  footer says `relink?` and `/memory relink <old-path>` moves the memory over.
 - **Headless sessions** (print, json, and sub-agents) get the block but cannot write. Their only
   write is their `sessions.jsonl` line.
 
@@ -88,15 +105,31 @@ default model is `omlx/Qwen3.8-27B-oQ4e-mtp`, so the omlx server must be running
 | `/memory renew <slug>` | Renew one step now, or ask for a new end if the end is fixed |
 | `/memory forget <slug>` | Archive an entry |
 | `/memory restore <slug> [version]` | Bring an archived entry back |
+| `/memory review` | Review unreviewed sessions with the model and apply what it finds |
+| `/memory undo-review` | Reverse the newest review run not yet undone |
+| `/memory relink <old-path>` | Move a moved repository's memory to its new project ID |
 | `/memory off` / `/memory on` | Stop or resume citations, flags, and counters for this session; it leaves the review and chat search. Entries still apply. |
 
 ## Settings
 
 Read only from `~/.pi/agent/settings.json`, never a project's settings:
 
-```json
-{ "memory": { "scopeBudgetBytes": 4096 } }
+```jsonc
+{
+  "memory": {
+    "scopeBudgetBytes": 4096,
+    "reminder": { "sessions": 5, "flags": 10, "tokens": 500000 },
+    "review": {
+      "model": "anthropic/claude-haiku-4-5", // unset: the current model
+      "autoApply": true,      // false: new entries wait as pending, renewals are not applied
+      "tokenBudget": 200000,  // input tokens per run
+      "minMessages": 3        // user messages before a session counts and is reviewed
+    }
+  }
+}
 ```
+
+A review model with a context window under 64K tokens only proposes, whatever `autoApply` says.
 
 ## Development
 

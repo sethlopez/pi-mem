@@ -1,0 +1,81 @@
+/** The `memory` key of pi's global settings file. A project's `.pi/settings.json` is never read. */
+
+import { readFileSync } from "node:fs";
+import { DEFAULT_SCOPE_BUDGET_BYTES } from "./block.ts";
+
+export interface ReminderThresholds {
+	sessions: number;
+	flags: number;
+	tokens: number;
+}
+
+export interface ReviewSettings {
+	/** `provider/model-id`. Unset: the session's current model. */
+	model?: string;
+	/** Apply private-tier changes without asking. When false, the review only proposes. */
+	autoApply: boolean;
+	/** Input tokens one review run may spend. */
+	tokenBudget: number;
+	/** User messages a session needs before it counts and is reviewed. */
+	minMessages: number;
+}
+
+export interface Settings {
+	scopeBudgetBytes: number;
+	reminder: ReminderThresholds;
+	review: ReviewSettings;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+	scopeBudgetBytes: DEFAULT_SCOPE_BUDGET_BYTES,
+	reminder: { sessions: 5, flags: 10, tokens: 500_000 },
+	review: { autoApply: true, tokenBudget: 200_000, minMessages: 3 },
+};
+
+/** A review model with a smaller context window only proposes, whatever `autoApply` says. */
+export const MIN_REVIEW_CONTEXT = 64_000;
+
+function positive(value: unknown, fallback: number, min = 1): number {
+	const n = Number(value);
+	return Number.isFinite(n) && n >= min ? Math.floor(n) : fallback;
+}
+
+interface RawMemorySettings {
+	scopeBudgetBytes?: unknown;
+	reminder?: { sessions?: unknown; flags?: unknown; tokens?: unknown };
+	review?: { model?: unknown; autoApply?: unknown; tokenBudget?: unknown; minMessages?: unknown };
+}
+
+export function readSettings(path: string): Settings {
+	let raw: RawMemorySettings = {};
+	try {
+		raw = (JSON.parse(readFileSync(path, "utf8")) as { memory?: RawMemorySettings }).memory ?? {};
+	} catch {
+		// No settings file or no memory key: defaults.
+	}
+	const d = DEFAULT_SETTINGS;
+	const model = typeof raw.review?.model === "string" && raw.review.model.includes("/") ? raw.review.model : undefined;
+	return {
+		scopeBudgetBytes: positive(raw.scopeBudgetBytes, d.scopeBudgetBytes, 256),
+		reminder: {
+			sessions: positive(raw.reminder?.sessions, d.reminder.sessions),
+			flags: positive(raw.reminder?.flags, d.reminder.flags),
+			tokens: positive(raw.reminder?.tokens, d.reminder.tokens),
+		},
+		review: {
+			...(model ? { model } : {}),
+			autoApply: raw.review?.autoApply !== false,
+			tokenBudget: positive(raw.review?.tokenBudget, d.review.tokenBudget, 1000),
+			minMessages: positive(raw.review?.minMessages, d.review.minMessages),
+		},
+	};
+}
+
+/** Which reminder thresholds the counters reach, as words for the notification. */
+export function reachedThresholds(counters: { sessions: number; flags: number; tokens: number }, t: ReminderThresholds): string[] {
+	const out: string[] = [];
+	if (counters.sessions >= t.sessions) out.push(`${counters.sessions} unreviewed sessions`);
+	if (counters.flags >= t.flags) out.push(`${counters.flags} flags`);
+	if (counters.tokens >= t.tokens) out.push(`${Math.round(counters.tokens / 1000)}K session tokens`);
+	return out;
+}
