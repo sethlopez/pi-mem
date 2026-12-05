@@ -1,0 +1,127 @@
+/** Runs real pi sessions in-process with the faux provider and the memory extension. */
+
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type AssistantMessage, fauxAssistantMessage, fauxProvider, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
+import {
+	type AgentSessionRuntime,
+	type CreateAgentSessionRuntimeFactory,
+	createAgentSessionFromServices,
+	createAgentSessionRuntime,
+	createAgentSessionServices,
+	type ExtensionUIContext,
+	SessionManager,
+	SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+import { createMemoryExtension } from "../src/index.ts";
+
+export interface Request {
+	messages: Array<{ role: string; sections?: Record<string, string | null>; content?: unknown }>;
+}
+
+export interface Harness {
+	dir: string;
+	cwd: string;
+	memoryRoot: string;
+	runtime: AgentSessionRuntime;
+	requests: Request[];
+	notices: string[];
+	/** Queue the next model responses. A string is a text reply; an object is one tool call. */
+	respond(...steps: Array<string | { tool: string; args: JsonObject }>): void;
+	bind(mode?: "tui" | "print"): Promise<void>;
+	dispose(): Promise<void>;
+}
+
+function stubUI(notices: string[]): ExtensionUIContext {
+	const noop = () => {};
+	const ui = {
+		notify: (m: string) => {
+			notices.push(m);
+		},
+		setStatus: noop,
+		input: async () => undefined,
+		select: async () => undefined,
+		editor: async () => undefined,
+		confirm: async () => false,
+		getToolsExpanded: () => false,
+	};
+	// SAFETY: pi copies the UI context's own properties, so every method the extension calls must be
+	// an own property. The extension calls only the ones above.
+	return ui as unknown as ExtensionUIContext;
+}
+
+export async function createHarness(opts: { contextFile?: string } = {}): Promise<Harness> {
+	const dir = mkdtempSync(join(tmpdir(), "pimem-e2e-"));
+	const agentDir = join(dir, "agent");
+	const cwd = join(dir, "proj");
+	const memoryRoot = join(dir, "memory");
+	mkdirSync(agentDir, { recursive: true });
+	mkdirSync(cwd, { recursive: true });
+	if (opts.contextFile) writeFileSync(join(cwd, "AGENTS.md"), opts.contextFile);
+
+	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+	const requests: Request[] = [];
+	const notices: string[] = [];
+	const queue: Array<() => AssistantMessage> = [];
+	faux.setResponses(
+		Array.from({ length: 200 }, () => (context: unknown) => {
+			requests.push(structuredClone(context) as Request);
+			const next = queue.shift();
+			return next ? next() : fauxAssistantMessage("ok");
+		}),
+	);
+	const extension = createMemoryExtension({ root: memoryRoot, settingsPath: join(agentDir, "settings.json") });
+
+	const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
+		const services = await createAgentSessionServices({
+			cwd,
+			agentDir,
+			settingsManager: SettingsManager.inMemory({ compaction: { enabled: false } }),
+			resourceLoaderOptions: { extensionFactories: [extension], noExtensions: true, noSkills: true },
+		});
+		services.modelRuntime.registerNativeProvider(faux.provider);
+		await services.modelRuntime.setRuntimeApiKey("faux", "x");
+		const created = await createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model: faux.getModel(), thinkingLevel: "off" });
+		return { ...created, services, diagnostics: services.diagnostics };
+	};
+	const runtime = await createAgentSessionRuntime(createRuntime, { cwd, agentDir, sessionManager: SessionManager.create(cwd, join(dir, "sessions")) });
+
+	const harness: Harness = {
+		dir,
+		cwd,
+		memoryRoot,
+		runtime,
+		requests,
+		notices,
+		respond(...steps) {
+			for (const step of steps) {
+				queue.push(() =>
+					typeof step === "string" ? fauxAssistantMessage(step) : fauxAssistantMessage(fauxToolCall(step.tool, step.args), { stopReason: "toolUse" }),
+				);
+			}
+		},
+		async bind(mode = "tui") {
+			await runtime.session.bindExtensions(mode === "tui" ? { uiContext: stubUI(notices), mode } : {});
+		},
+		async dispose() {
+			await runtime.dispose();
+		},
+	};
+	await harness.bind();
+	return harness;
+}
+
+/** The memory section the model had in a request, after replaying its system messages. */
+export function memorySection(request: Request): string | undefined {
+	let current: string | undefined;
+	for (const m of request.messages) {
+		if (m.role !== "system" || !m.sections) continue;
+		if ("memory" in m.sections) current = m.sections.memory ?? undefined;
+	}
+	return current;
+}
+
+export function systemMessageCount(request: Request): number {
+	return request.messages.filter((m) => m.role === "system").length;
+}

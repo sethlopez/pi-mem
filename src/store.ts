@@ -1,0 +1,252 @@
+/** The memory root on disk: where each scope lives, loading entries, and the archive. */
+
+import { promises as fs } from "node:fs";
+import { homedir } from "node:os";
+import { join, relative, sep } from "node:path";
+import { type Entry, ENTRY_FORMAT, isValidSlug, type ParseError, parseEntry, type Scope, slugify } from "./entry.ts";
+import { atomicWrite, listFiles, type Lock, readJsonLines, readText, tryLock } from "./fsutil.ts";
+import { disambiguate, encodeRoot } from "./project.ts";
+import { parseIso } from "./time.ts";
+
+/** The only memory root. A repository cannot move it: nothing it controls is read here. */
+export const DEFAULT_ROOT = join(homedir(), ".pi", "agent", "memory");
+export const STORAGE_FORMAT = 1;
+/** How long a write waits for another session's lock on the same scope. */
+const WRITE_LOCK_WAIT_MS = 3000;
+
+export interface ProjectMeta {
+	root: string;
+	rootCommit?: string;
+	aliases: string[];
+}
+
+export interface LoadResult {
+	entries: Entry[];
+	errors: ParseError[];
+}
+
+export interface ArchivedEntry extends Entry {
+	/** The archive time from the file name, `20261204T221500Z`. Names the version for restore. */
+	version: string;
+}
+
+export interface ScopeEvent {
+	type: "seen";
+	slug: string;
+	at: string;
+}
+
+export class Store {
+	readonly root: string;
+	readonly projectId: string | undefined;
+	/** The repository's directory name, for display paths. */
+	readonly projectLabel: string | undefined;
+	/** A storage format newer than this code knows: every write is refused. */
+	readOnlyFormat = false;
+
+	constructor(root: string, projectId?: string, projectLabel?: string) {
+		this.root = root;
+		this.projectId = projectId;
+		this.projectLabel = projectLabel;
+	}
+
+	scopes(): Scope[] {
+		return this.projectId ? ["global", "project"] : ["global"];
+	}
+
+	scopeDir(scope: Scope): string {
+		if (scope === "global") return join(this.root, "global");
+		if (!this.projectId) throw new Error("no project memory here: this directory has no project");
+		return join(this.root, "projects", this.projectId);
+	}
+
+	entriesDir(scope: Scope): string {
+		return join(this.scopeDir(scope), "entries");
+	}
+
+	archiveDir(scope: Scope): string {
+		if (scope === "global") return join(this.root, "archive", "global");
+		if (!this.projectId) throw new Error("no project memory here: this directory has no project");
+		return join(this.root, "archive", "projects", this.projectId);
+	}
+
+	entryPath(scope: Scope, slug: string): string {
+		return join(this.entriesDir(scope), `${slug}.md`);
+	}
+
+	eventsPath(scope: Scope): string {
+		return join(this.scopeDir(scope), "events.jsonl");
+	}
+
+	lockPath(scope: Scope): string {
+		return join(this.root, "locks", scope === "global" ? "global.lock" : `project-${this.projectId}.lock`);
+	}
+
+	/** Relative to the root, with the project ID shortened to the repository's directory name. */
+	displayPath(path: string): string {
+		let rel = relative(this.root, path).split(sep).join("/");
+		if (this.projectId && this.projectLabel) {
+			rel = rel.replace(`projects/${this.projectId}/`, `projects/${this.projectLabel}/`);
+		}
+		return rel;
+	}
+
+	async readFormat(): Promise<number | undefined> {
+		const text = await readText(join(this.root, "format.json"));
+		if (text === undefined) return undefined;
+		try {
+			const format = Number((JSON.parse(text) as { format?: unknown }).format);
+			return Number.isFinite(format) ? format : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** Checks the storage version. A newer one makes this store read-only. */
+	async checkFormat(): Promise<void> {
+		const format = await this.readFormat();
+		this.readOnlyFormat = format !== undefined && format > STORAGE_FORMAT;
+	}
+
+	async ensureFormat(): Promise<void> {
+		if ((await this.readFormat()) === undefined) {
+			await atomicWrite(join(this.root, "format.json"), `${JSON.stringify({ format: STORAGE_FORMAT }, null, 2)}\n`);
+		}
+	}
+
+	async load(scope: Scope): Promise<LoadResult> {
+		const dir = this.entriesDir(scope);
+		const names = await listFiles(dir, ".md");
+		const entries: Entry[] = [];
+		const errors: ParseError[] = [];
+		const created = await this.firstSeen(scope);
+		await Promise.all(
+			names.map(async (name) => {
+				const path = join(dir, name);
+				const text = await readText(path);
+				if (text === undefined) return;
+				try {
+					const entry = parseEntry(text, path, scope);
+					if (!isValidSlug(entry.slug)) entry.slug = slugify(entry.slug) || "untitled";
+					entry.created ??= created.get(entry.slug);
+					entries.push(entry);
+				} catch (err) {
+					errors.push({ path, message: (err as Error).message });
+				}
+			}),
+		);
+		entries.sort((a, b) => a.slug.localeCompare(b.slug));
+		errors.sort((a, b) => a.path.localeCompare(b.path));
+		return { entries, errors };
+	}
+
+	async loadAll(): Promise<LoadResult> {
+		const results = await Promise.all(this.scopes().map((s) => this.load(s)));
+		return {
+			entries: results.flatMap((r) => r.entries),
+			errors: results.flatMap((r) => r.errors),
+		};
+	}
+
+	async loadArchive(scope: Scope): Promise<ArchivedEntry[]> {
+		const dir = this.archiveDir(scope);
+		const names = await listFiles(dir, ".md");
+		const out: ArchivedEntry[] = [];
+		await Promise.all(
+			names.map(async (name) => {
+				const match = /^(.+)\.(\d{8}T\d{6}Z)\.md$/.exec(name);
+				if (!match) return;
+				const path = join(dir, name);
+				const text = await readText(path);
+				if (text === undefined) return;
+				try {
+					const entry = parseEntry(text, path, scope);
+					entry.slug = match[1] ?? entry.slug;
+					out.push({ ...entry, version: match[2] ?? "" });
+				} catch {
+					// An unreadable archive file is skipped. The archive never blocks anything.
+				}
+			}),
+		);
+		// Newest first.
+		out.sort((a, b) => b.version.localeCompare(a.version) || a.slug.localeCompare(b.slug));
+		return out;
+	}
+
+	async loadArchiveAll(): Promise<ArchivedEntry[]> {
+		const results = await Promise.all(this.scopes().map((s) => this.loadArchive(s)));
+		return results.flat().sort((a, b) => b.version.localeCompare(a.version));
+	}
+
+	/** First-seen times of hand-written entries that have no `created`. */
+	async firstSeen(scope: Scope): Promise<Map<string, string>> {
+		const map = new Map<string, string>();
+		for (const event of await readJsonLines<ScopeEvent>(this.eventsPath(scope))) {
+			if (event?.type === "seen" && !map.has(event.slug) && parseIso(event.at)) map.set(event.slug, event.at);
+		}
+		return map;
+	}
+
+	/** The scope's lock for a write. Waits briefly for another session. */
+	async writeLock(scope: Scope): Promise<Lock> {
+		const lock = await tryLock(this.lockPath(scope), WRITE_LOCK_WAIT_MS);
+		if (!lock) throw new Error(`memory is busy: another pi session holds the ${scope} lock. Try again in a moment.`);
+		return lock;
+	}
+
+	/** Several scope locks, always taken in the same order so two sessions cannot deadlock. */
+	async writeLocks(scopes: Scope[]): Promise<Lock> {
+		const ordered = this.scopes().filter((s) => scopes.includes(s));
+		const held: Lock[] = [];
+		try {
+			for (const scope of ordered) held.push(await this.writeLock(scope));
+		} catch (err) {
+			for (const lock of held.reverse()) await lock.release();
+			throw err;
+		}
+		return {
+			async release() {
+				for (const lock of held.reverse()) await lock.release();
+			},
+		};
+	}
+
+	metaPath(id: string): string {
+		return join(this.root, "projects", id, "meta.json");
+	}
+}
+
+export async function readMeta(store: Store, id: string): Promise<ProjectMeta | undefined> {
+	const text = await readText(store.metaPath(id));
+	if (text === undefined) return undefined;
+	try {
+		const meta = JSON.parse(text) as ProjectMeta;
+		return { root: meta.root, rootCommit: meta.rootCommit, aliases: Array.isArray(meta.aliases) ? meta.aliases : [] };
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * The project ID for a root. Two roots that encode the same, such as `/a-b` and `/a/b`, are told
+ * apart by `meta.json`: the second one gets a hash suffix.
+ */
+export async function projectIdFor(root: string, memoryRoot: string): Promise<string> {
+	const probe = new Store(memoryRoot);
+	const base = encodeRoot(root);
+	const meta = await readMeta(probe, base);
+	if (!meta || meta.root === root || meta.aliases.includes(root)) return base;
+	return disambiguate(base, root);
+}
+
+/** Records the project's root and first commit. Written only when they change. */
+export async function writeMeta(store: Store, root: string, rootCommit: string | undefined): Promise<void> {
+	if (!store.projectId) return;
+	const current = await readMeta(store, store.projectId);
+	if (current && current.root === root && (current.rootCommit === rootCommit || !rootCommit)) return;
+	const meta: ProjectMeta = { root, rootCommit: rootCommit ?? current?.rootCommit, aliases: current?.aliases ?? [] };
+	await fs.mkdir(store.scopeDir("project"), { recursive: true });
+	await atomicWrite(store.metaPath(store.projectId), `${JSON.stringify(meta, null, 2)}\n`);
+}
+
+export { ENTRY_FORMAT };

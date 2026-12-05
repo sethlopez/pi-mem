@@ -1,0 +1,68 @@
+# pi-mem
+
+Private memory for pi, per project and global. It lives under `~/.pi/agent/memory/`, never
+inside a repository, and never changes the system prompt in the middle of a conversation.
+
+This is phase 1 of the design plan: the store, the snapshot, the `remember`, `forget`,
+`restore`, and `recall` tools, the safety checks, and the `/memory` commands. Citation, renewal
+from use, records, transcript search, flags, and the review are later phases.
+
+## Install
+
+```jsonc
+// ~/.pi/agent/settings.json
+"packages": ["~/projects/pi-mem"]
+```
+
+Run `npm install` in this directory first.
+
+## How it works
+
+- **One block per conversation.** At the start of a new conversation the extension archives
+  expired entries, builds the memory block, and stores it in the session. Reload, resume, and
+  fork reuse the stored bytes. `remember` writes to disk, and the next new conversation picks it
+  up. The block is a named `memory` prompt section, so pi sends it once and never patches it.
+- **Tiers.** `global/entries/` applies everywhere. `projects/<id>/entries/` applies to one
+  repository. The ID comes from the main repository root, so every worktree shares it. The
+  home directory has no project memory.
+- **Entries are markdown files.** Write one by hand and it becomes a permanent instruction named
+  after the file. Code edits only its own frontmatter fields and keeps comments and key order.
+- **Evidence.** `remember`, `forget`, and `restore` need a quote of the user's own words. Code
+  checks that the quote appears in a message the user typed on the active branch, then copies the
+  message ID, time, and hash. Doubtful quotes save the entry as `pending`, and pending entries are
+  not injected.
+- **Expiry.** New entries last 7 days unless the user gave an end (`3d`, `friday`, `2026-12-18`,
+  `permanent`). Restating an entry renews it: 7, 14, 28, then 56 days, then permanent. Expired
+  entries move to `archive/`. Nothing is deleted.
+- **Guards.** Agent `write` and `edit` calls into the memory root, and `bash` commands that name
+  it, are blocked. Entries are rejected if they contain secrets, invisible Unicode characters,
+  injection patterns, or anything a loaded context file already says.
+- **Headless sessions** (print, json, and sub-agents) get the block but cannot write.
+
+## Commands
+
+| Command | Does |
+| --- | --- |
+| `/memory` | Counts per scope, entries ending within 7 days, unreadable files |
+| `/memory list [global\|project]` | Entries with status, end, and renewals |
+| `/memory show <slug>` | One entry with its evidence |
+| `/memory forget <slug>` | Archive an entry |
+| `/memory restore <slug> [version]` | Bring an archived entry back |
+
+## Settings
+
+Read only from `~/.pi/agent/settings.json`, never a project's settings:
+
+```json
+{ "memory": { "scopeBudgetBytes": 4096 } }
+```
+
+## Development
+
+```sh
+npm run check   # typecheck and tests
+```
+
+`test/harness.ts` runs real pi sessions in-process against pi's faux provider, so the end-to-end
+tests check the actual requests pi would send: prefix stability across a mid-session
+`remember`, and an identical block across reload, resume, and fork.
