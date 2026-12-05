@@ -3,6 +3,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { type AssistantMessage, fauxAssistantMessage, fauxProvider, fauxToolCall, type JsonObject } from "@earendil-works/pi-ai";
 import {
 	type AgentSessionRuntime,
@@ -72,7 +73,7 @@ function stubUI(notices: string[], dialogs: { confirms: Array<{ title: string; m
 				const keybindings = { matches: () => false };
 				const tui = { requestRender: () => {} };
 				const component = factory(tui, plainTheme, keybindings, resolve);
-				const lines = component.render(80).map((l: string) => l.replace(/\x1b\[[0-9;]*m/g, "").trimEnd());
+				const lines = component.render(80).map((l: string) => stripVTControlCharacters(l).trimEnd());
 				dialogs.confirms.push({ title: lines.find((l: string) => /\S/.test(l) && !/^─+$/.test(l)) ?? "", message: lines.join("\n") });
 				for (const key of dialogs.keys() ?? [dialogs.answer() ? "y" : "n"]) component.handleInput(key);
 				// A dialog still open after its keys is cancelled, so a test never hangs.

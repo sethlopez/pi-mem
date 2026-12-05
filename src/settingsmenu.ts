@@ -19,7 +19,11 @@ interface Spec {
 	format?: (n: number) => string;
 }
 
-const tokens = (n: number) => (n >= 1_000_000 ? `${n / 1_000_000}M` : n >= 1000 ? `${n / 1000}K` : String(n));
+function tokens(n: number): string {
+	if (n >= 1_000_000) return `${n / 1_000_000}M`;
+	if (n >= 1000) return `${n / 1000}K`;
+	return String(n);
+}
 const bytes = (n: number) => (n >= 1024 ? `${n / 1024} KB` : `${n} B`);
 
 const SPECS: Record<SettingKey, Spec> = {

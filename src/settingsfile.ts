@@ -55,7 +55,9 @@ export async function readMemoryOverrides(path: string): Promise<Map<SettingKey,
 	if (!isObject(memory)) return out;
 	for (const key of SETTING_KEYS) {
 		const [a, b] = key.split(".") as [string, string | undefined];
-		const v = b ? (isObject(memory[a]) ? (memory[a] as Json)[b] : undefined) : memory[a];
+		const group = memory[a];
+		let v: unknown = group;
+		if (b) v = isObject(group) ? group[b] : undefined;
 		if (v !== undefined) out.set(key, v);
 	}
 	return out;
