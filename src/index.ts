@@ -24,6 +24,7 @@ import { defaultSessionDir, listTranscripts, type TranscriptSource } from "./tra
 import { projectRoot, rootCommit } from "./project.ts";
 import { worktreeOf } from "./promote.ts";
 import { skillDirs } from "./skills.ts";
+import { settingsLines, settingsMenu } from "./settingsmenu.ts";
 import { type BranchEntry, INPUT_MARKER, type InputMarker, markerHash } from "./quote.ts";
 import { confirmDisplay } from "./confirm.ts";
 import { appendJsonLine } from "./fsutil.ts";
@@ -744,6 +745,20 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			ready: () => ready,
 			show,
 			now,
+			settings: async (ctx) => {
+				if (ctx.mode !== "tui" || !ctx.hasUI) return { glyph: "○", tone: "dim", headline: `memory settings · ${settingsPath}`, notes: [...(await settingsLines(settingsPath)), "change them with /memory settings in the TUI, or under \"memory\" in that file"], open: true };
+				const { changes, errors } = await settingsMenu(ctx, settingsPath);
+				if (errors.length > 0) return { glyph: "◇", tone: "warning", headline: "memory settings not all saved", notes: errors, open: true };
+				if (changes.length === 0) return { glyph: "○", tone: "dim", headline: "memory settings unchanged", open: true };
+				// Reminder thresholds apply now; the rest are read where they are used or at the next session.
+				settings = readSettings(settingsPath);
+				reminded = false;
+				remind(ctx);
+				const last = new Map(changes.map((c) => [c.key, c.value]));
+				const notes = [...last].map(([key, value]) => `memory.${key}: ${value === undefined ? "default (key removed)" : JSON.stringify(value)}`);
+				notes.push(`saved to ${settingsPath}`, "the prompt budget applies from the next conversation; the rest apply now");
+				return { glyph: "◆", tone: "accent", headline: `memory settings · ${last.size} changed`, notes, open: true };
+			},
 			refresh: async (ctx) => {
 				const { entries, errors } = await store.loadAll();
 				parseErrors = errors;
@@ -768,11 +783,12 @@ interface CommandDeps {
 	show(ctx: ExtensionContext, display: MemoryDisplay): void;
 	now(): Date;
 	refresh(ctx: ExtensionContext): Promise<void>;
+	settings(ctx: ExtensionContext): Promise<MemoryDisplay>;
 }
 
-const SUBCOMMANDS = ["review", "digest", "undo-review", "list", "show", "renew", "forget", "restore", "relink", "off", "on"] as const;
+const SUBCOMMANDS = ["review", "digest", "undo-review", "settings", "list", "show", "renew", "forget", "restore", "relink", "off", "on"] as const;
 /** Subcommands that take no slug argument. */
-const BARE = new Set(["review", "digest", "undo-review", "off", "on"]);
+const BARE = new Set(["review", "digest", "undo-review", "settings", "off", "on"]);
 
 function describeEnd(entry: Entry): string {
 	if (!entry.expires) return "permanent";
@@ -782,7 +798,7 @@ function describeEnd(entry: Entry): string {
 
 function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 	pi.registerCommand("memory", {
-		description: "Memory status. Also: review, digest, undo-review, list [global|project], show <slug>, renew <slug>, forget <slug>, restore <slug> [version], relink <old-path>, off, on",
+		description: "Memory status. Also: review, digest, undo-review, settings, list [global|project], show <slug>, renew <slug>, forget <slug>, restore <slug> [version], relink <old-path>, off, on",
 		getArgumentCompletions: async (prefix) => {
 			const [sub, rest] = prefix.split(/\s+/, 2);
 			if (rest === undefined || BARE.has(sub ?? "") || sub === "relink") {
@@ -933,6 +949,9 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 				case "off":
 				case "on":
 					deps.show(ctx, await deps.setOff(ctx, sub === "off"));
+					return;
+				case "settings":
+					deps.show(ctx, await deps.settings(ctx));
 					return;
 				default:
 					ctx.ui.notify(`Unknown subcommand "${sub}". Use /memory, or /memory ${SUBCOMMANDS.join("|")}.`, "warning");

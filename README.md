@@ -145,12 +145,18 @@ default model is `omlx/Qwen3.8-27B-oQ4e-mtp`, so the omlx server must be running
 | `/memory review` | Review unreviewed sessions with the model, apply what it finds, then show the digest |
 | `/memory digest` | Choose what to do with pending entries, changed evidence, held renewals and changes, promotions, skills, and entries ending soon |
 | `/memory undo-review` | Reverse the newest review run or digest not yet undone |
+| `/memory settings` | Change the settings below in a menu like `/settings` |
 | `/memory relink <old-path>` | Move a moved repository's memory to its new project ID |
 | `/memory off` / `/memory on` | Stop or resume citations, flags, and counters for this session; it leaves the review and chat search. Entries still apply. |
 
 ## Settings
 
-Read only from `~/.pi/agent/settings.json`, never a project's settings:
+Read only from `~/.pi/agent/settings.json`, never a project's settings. Set only what you want
+to differ from the defaults: a key left out follows the built-in default, including when a later
+version changes it. `/memory settings` edits them in a menu built from pi's own settings list
+(pi has no way for an extension to add a section to `/settings`). Picking a default there removes
+the key instead of writing the value. It writes only the `memory` key, under the same lock pi
+uses, and in place, so a symlinked settings file stays a symlink. The defaults:
 
 ```jsonc
 {
