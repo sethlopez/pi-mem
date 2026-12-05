@@ -9,7 +9,7 @@ decisions made with the user, and the remaining phases.
 - Design: `docs/design-plan.md`, a copy of the user's plan. It is the source of truth except
   where this file records a decision.
 - Usage: `README.md`.
-- Verify: `npm run check`, which runs typecheck and every test. 97 tests. The "under 50 ms with
+- Verify: `npm run check`, which runs typecheck and every test. 99 tests. The "under 50 ms with
   200 entries" test is timing-sensitive and fails when the machine is heavily loaded (seen at
   load average ~200, also without phase 2 code). Rerun it alone before suspecting a regression.
 
@@ -67,9 +67,12 @@ decisions made with the user, and the remaining phases.
    2-second limit is hit in real use. Measured 2026-12-05 on the user's largest project group
    (`cad`, 14 files, ~60 MB): 160 to 180 ms without tool output, 280 to 370 ms with it.
 10. **5a and 5b are tested in real use, not in a dedicated check** (decided 2026-12-05). The
-    user runs `/memory review` when the reminder fires, with default settings. 5c does not wait
-    for it. When the user reports what a review saved, held, or skipped, tune `REVIEW_SYSTEM` in
-    `src/review.ts` from that.
+    user runs `/memory review` when the reminder fires. 5c does not wait for it. When the user
+    reports what a review saved, held, or skipped, tune `REVIEW_SYSTEM` in `src/review.ts` from
+    that. The user's settings for this, in pi's global settings (a dotfiles symlink):
+    `memory.review.autoApply: false` (new entries land as pending, renewals are not applied),
+    `memory.review.model: "claude-code/claude-haiku-4-5"`, and `memory.reminder.sessions: 2`.
+    The user may switch the model to a local one such as `omlx/Inkling-2-Mini-oQ4e-mtp`.
 
 ## Pi facts verified on 1.8.0
 
@@ -306,7 +309,11 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 
 - **Settings** (`src/settings.ts`): `memory.reminder.{sessions,flags,tokens}` and
   `memory.review.{model,autoApply,tokenBudget,minMessages}`, read at each session start from pi's
-  global settings only. `review.model` is `provider/id`. `minMessages` also sets when a session
+  global settings only. `review.model` is `provider/id` as `pi --list-models` shows it.
+  `findReviewModel()` takes an exact ID first; otherwise an ID without its date suffix (the
+  `claude-code` provider lists `claude-haiku-4-5-20251001`, not `claude-haiku-4-5`) picks the
+  newest dated version. A model pi does not list stops the review before it starts, with a hint
+  that a local server may be down. `minMessages` also sets when a session
   counts (it replaced the `MIN_REVIEW_MESSAGES` constant, which stays exported as the default).
 - **Reminder:** `remind()` in `src/index.ts` notifies once per session in the TUI, at session
   start, after each counter update, and after a flag, when any threshold is reached. Not when
@@ -327,9 +334,14 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
   characters. A transcript too long for `min(tokenBudget, 60% of contextWindow)` keeps its first
   40% and its end.
 - **Model call:** `ctx.modelRegistry.complete(model, {systemPrompt, messages})`. Input tokens
-  are `input + cacheRead + cacheWrite` from `usage`. An error or a reply with no JSON leaves the
-  session unreviewed for the next run. The budget check estimates 4 characters per token before
-  each call and always allows the first.
+  are `input + cacheRead + cacheWrite` from `usage`. `complete()` does not throw when the server
+  is down: it returns `stopReason: "error"` (tested 2026-12-05: "connect ECONNREFUSED" in about
+  60 ms), and the `ask` callback in `src/index.ts` turns that into a throw. A failed call stops
+  the run at once (`stoppedBy: "model"`, `modelError`) before anything is written for that
+  session, so it and every later session stay for the next run; the summary says to run the
+  review again once the model is available. A reply without the JSON object skips only that
+  session, which stays unreviewed for the next run, and the run goes on. The budget check
+  estimates 4 characters per token before each call and always allows the first.
 - **Applying:** entries go through `prepareEntry()` with `via: "review"`: the same safety, quote,
   pending, context-file, slug, duplicate, and close-match checks as `remember`. A close match
   is skipped (no `distinct` retry; 5c's merges handle it). Renewals pass `mayRenew()` with the
