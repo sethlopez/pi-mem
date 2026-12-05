@@ -65,7 +65,7 @@ export function renderEntry(entry: Entry): string {
 		return `- [${entry.slug}] (${meta.join("; ")})${warn}\n  ${body}`;
 	}
 	if (entry.paths) {
-		return `- [${entry.slug}] ${oneLine(entry.title)} (${meta.join("; ")}; applies to ${entry.paths.join(", ")}; the text arrives with the first tool result that touches these paths, or use recall)`;
+		return `- [${entry.slug}] ${oneLine(entry.title)} (${meta.join("; ")}; applies to ${entry.paths.join(", ")}; the text arrives with the first tool result that touches these paths)`;
 	}
 	return `- [${entry.slug}] ${oneLine(entry.title)} (${meta.join("; ")}; index only, use recall for the text)`;
 }

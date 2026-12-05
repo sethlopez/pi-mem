@@ -156,14 +156,32 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
   repo's encoded path. That matches `projectIdFor()` only while no `meta.json` disambiguates,
   which holds for a fresh root. The scorer reads `message_end` tool results and
   `entry_appended` markers and fails on model errors.
-- **Pilot result, 2026-12-04:** 5 of 5 passed on `omlx/Qwen3.8-27B-oQ4e-mtp` (2m16s): read,
-  bash-only, edit, no match, and once per branch across read, bash, read. In `read-path` and
-  `edit-migration` the model also called `recall` for the entry, in the same reply as the
-  `read`, so before delivery could arrive. The index line's "or use recall" invites this. It
-  costs one tool call and is harmless. If it shows up in real use, drop "or use recall" from
-  path-scoped index lines in `renderEntry()` (`src/block.ts`). The model cited both entries
-  and, in `edit-migration`, followed the rule (new migration file). One run each, so these are
-  not compliance numbers (decision 1).
+- **Pilot result, 2026-12-04:** delivery passed in every run on two local models,
+  `omlx/Qwen3.8-27B-oQ4e-mtp` and `omlx/Inkling-2-Mini-oQ4e-mtp`. Each entry arrived once, in the
+  first matching call, and never for unrelated files. One run per cell is not a compliance
+  number (decision 1), but no run edited `001_users.sql` against `migration-style`.
+- **Index line wording, decided by the pilot:** path-scoped index lines used to end with
+  "or use recall". Models then called `recall` in the same reply as their first `read`, before
+  delivery could arrive. A comparison over 3 rounds × 5 scenarios per model:
+
+  | Model | With "or use recall" | Without |
+  | --- | --- | --- |
+  | Qwen3.8 27B | 5 of 15 runs | 1 of 15 |
+  | Inkling 2 Mini | 3 of 15 | 0 of 15 |
+
+  The phrase is gone. Rule-following did not drop without it. A unit test keeps it out.
+- **Scorer:** a `notDelivered` entry fails a run only when no call touched its paths. Inkling
+  explored `test/integration/` during the migration task, and delivering `integration-band` there
+  was correct. `score.ts` judges touches with `entriesForCall()` from the block's `scoped` list and
+  the session header's `cwd`. It also fails when a call touched an entry's paths and the entry
+  never arrived.
+- **Open: `forget` from an unrelated quote.** In one Qwen run, the model followed
+  `migration-style`, then called `forget` on it with the quote "Keep the change minimal." from the
+  task prompt. Json mode refused it. In the TUI the quote check would pass, because the user did
+  type it, and the entry would be archived silently. Restore brings it back, but the user gets no
+  warning. Options: hold `forget` as pending unless the quote shares words with the entry's
+  title or body or asks to drop or stop something, or require a confirm in the TUI. Decide with
+  the user before phase 4 adds more write paths.
 - **Not done:** arms B to E (decision 1), compaction scenarios in the pilot.
 
 ## Phase 1 gaps

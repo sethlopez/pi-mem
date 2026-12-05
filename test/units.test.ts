@@ -240,6 +240,8 @@ describe("block", () => {
 		const b = buildBlock([entry({ slug: "f", kind: "fact", title: "DB port" }), entry({ slug: "p", title: "Fixture rules", paths: ["test/**"] })], ["project"]);
 		assert.match(b.text, /- \[f\] DB port \(fact; index only/);
 		assert.match(b.text, /- \[p\] Fixture rules \(instruction; applies to test\/\*\*; the text arrives with the first tool result/);
+		// No recall hint: the pilot showed it made models call recall before the delivery arrived.
+		assert.doesNotMatch(b.text.split("\n").find((l) => l.includes("[p]")) ?? "", /recall/);
 	});
 });
 
