@@ -1,7 +1,7 @@
 # Handoff: pi-mem
 
-Status as of 2026-12-04. Phases 1 to 3 of 5 are built and committed. The phase 3 pilot has not run
-yet because the omlx server was down (see "Phase 3 as built"). This file covers the state of the
+Status as of 2026-12-04. Phases 1 to 3 of 5 are built and committed, and the phase 3 pilot passed
+5 of 5 on the local model (see "Phase 3 as built"). This file covers the state of the
 work, what was learned about pi, the decisions made with the user, and the remaining phases.
 
 - Design: `docs/design-plan.md`, a copy of the user's plan. It is the source of truth except
@@ -156,10 +156,14 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
   repo's encoded path. That matches `projectIdFor()` only while no `meta.json` disambiguates,
   which holds for a fresh root. The scorer reads `message_end` tool results and
   `entry_appended` markers and fails on model errors.
-- **Pilot status: not run.** On 2026-12-04 the omlx server at `127.0.0.1:8000` refused
-  connections. Seeding and the block were checked in the log. Next step: start omlx, run
-  `pilot/run.sh`, and fix any delivery failure. A scenario can fail only because the model did
-  not make the requested call. Read the `tools:` line before blaming delivery.
+- **Pilot result, 2026-12-04:** 5 of 5 passed on `omlx/Qwen3.8-27B-oQ4e-mtp` (2m16s): read,
+  bash-only, edit, no match, and once per branch across read, bash, read. In `read-path` and
+  `edit-migration` the model also called `recall` for the entry, in the same reply as the
+  `read`, so before delivery could arrive. The index line's "or use recall" invites this. It
+  costs one tool call and is harmless. If it shows up in real use, drop "or use recall" from
+  path-scoped index lines in `renderEntry()` (`src/block.ts`). The model cited both entries
+  and, in `edit-migration`, followed the rule (new migration file). One run each, so these are
+  not compliance numbers (decision 1).
 - **Not done:** arms B to E (decision 1), compaction scenarios in the pilot.
 
 ## Phase 1 gaps
@@ -201,7 +205,7 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
   and four citations in one day renew it once. Add it to `test/e2e.test.ts` with fake-model
   replies that contain `[mem: x]`.
 
-### Phase 3: delivery and the pilot (built except the pilot run, see "Phase 3 as built")
+### Phase 3: delivery and the pilot (done, see "Phase 3 as built")
 
 - **Path-scoped delivery:** in a `tool_result` handler for `read`, `edit`, and `write` (match
   `event.input.path`) and for `bash` (match command tokens against each glob or its directory
