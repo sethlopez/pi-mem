@@ -12,7 +12,7 @@ import { checkSkill, skillDirs, skillPath, skillText } from "../src/skills.ts";
 import { sha256 } from "../src/entry.ts";
 import { markerHash } from "../src/quote.ts";
 import { relink, relinkCandidate } from "../src/relink.ts";
-import { type AskModel, eligibleSessions, parseProposals, reviewPrompt, runReview, transcriptText, undoReview } from "../src/review.ts";
+import { type AskModel, eligibleSessions, parseProposals, REVIEW_SYSTEM, reviewFeatures, reviewPrompt, reviewSystem, runReview, transcriptText, undoReview } from "../src/review.ts";
 import { findReviewModel, reachedThresholds, readSettings } from "../src/settings.ts";
 import { loadSession } from "../src/sessionfile.ts";
 import { Store, writeMetaFile } from "../src/store.ts";
@@ -492,6 +492,17 @@ describe("review changes", () => {
 	}
 
 	const reply = (o: Record<string, unknown>) => JSON.stringify(o);
+
+	it("asks only for the kinds the entries allow, and leaves out empty sections", () => {
+		const none = reviewSystem(reviewFeatures([], new Set()));
+		assert.match(none, /- entries:/);
+		assert.match(none, /- skills:/);
+		for (const k of ["renewals", "merges", "contradictions", "drift", "trims", "conditions", "promotions", "global"]) assert.doesNotMatch(none, new RegExp(`- ${k}:`), k);
+		assert.ok(none.length < 2_000, `${none.length} characters`);
+		for (const k of ["renewals", "merges", "contradictions", "drift", "trims", "conditions", "promotions", "global"]) assert.match(REVIEW_SYSTEM, new RegExp(`- ${k}:`), k);
+		const prompt = reviewPrompt({ entries: [], branch: [], flags: [], contextFiles: [], maxChars: 10_000 });
+		assert.doesNotMatch(prompt, /Skills|Flags|Context files/);
+	});
 
 	it("parses the new proposal kinds and an empty object", () => {
 		const p = parseProposals(reply({ merges: [{ keep: "A", drop: ["b", "a"] }, { keep: "x" }], contradictions: [{ a: "p", b: "q" }, { a: "p", b: "p" }], drift: [{ slug: "d", text: "T" }], trims: [{ slug: "t" }], conditions: [{ slug: "c", quote: "done" }, { slug: "c" }] }));
