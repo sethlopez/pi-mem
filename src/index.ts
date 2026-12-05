@@ -17,6 +17,7 @@ function stringEnum<const T extends readonly string[]>(values: T, description?: 
 	return Type.Unsafe<T[number]>({ type: "string", enum: [...values], ...(description ? { description } : {}) });
 }
 import { type BuiltBlock, buildBlock, DEFAULT_SCOPE_BUDGET_BYTES } from "./block.ts";
+import { DELIVERED_ENTRY, type DeliveredData, deliveredOnBranch, deliveryText, entriesForCall, type ScopedEntry, scopedEntry } from "./deliver.ts";
 import { type Entry, KINDS, type ParseError, type Scope } from "./entry.ts";
 import { citedSlugs, forget, logCitations, type MemoryDisplay, maintain, type OpResult, recall, remember, renewEntry, restore, type SessionInfo } from "./ops.ts";
 import { projectRoot, rootCommit } from "./project.ts";
@@ -28,12 +29,17 @@ export const BLOCK_ENTRY = "pi-mem/block";
 export const DISPLAY_ENTRY = "pi-mem/display";
 export const SECTION = "memory";
 const STATUS_KEY = "pi-mem";
+/** CLI flag that lets `PI_MEM_TEST_ROOT` move the memory root, for the pilot runner. */
+export const TEST_FLAG = "memory-test";
+export const TEST_ROOT_ENV = "PI_MEM_TEST_ROOT";
 
 interface StoredBlock {
 	text: string;
 	hash: string;
 	builtAt: string;
 	projectId?: string;
+	/** Path-scoped entries as of the block, delivered through tool results. Absent in blocks from before phase 3. */
+	scoped?: ScopedEntry[];
 }
 
 interface Settings {
@@ -103,11 +109,17 @@ function namesRoot(command: string, root: string): boolean {
 }
 
 export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
-	const root = resolve(options.root ?? DEFAULT_ROOT);
+	const defaultRoot = resolve(options.root ?? DEFAULT_ROOT);
 	const settingsPath = options.settingsPath ?? join(getAgentDir(), "settings.json");
 	const now = options.now ?? (() => new Date());
 
 	return function memoryExtension(pi: ExtensionAPI) {
+		pi.registerFlag(TEST_FLAG, {
+			description: `Test mode: read the memory root from ${TEST_ROOT_ENV}. The variable alone is ignored, so a repository's environment cannot move memory.`,
+			type: "boolean",
+			default: false,
+		});
+		let root = defaultRoot;
 		let store = new Store(root);
 		let block: StoredBlock | undefined;
 		let built: BuiltBlock | undefined;
@@ -115,6 +127,14 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 		let parseErrors: ParseError[] = [];
 		let pendingCount = 0;
 		let ready: Promise<void> = Promise.resolve();
+		/** Relative globs resolve against the project root, or cwd outside a project. */
+		let globBase: string | undefined;
+		let delivered = new Set<string>();
+
+		function rebuildDelivered(ctx: ExtensionContext) {
+			// SAFETY: deliveredOnBranch reads type, customType, and data, which every SessionEntry has or omits.
+			delivered = deliveredOnBranch(ctx.sessionManager.getBranch() as unknown as Parameters<typeof deliveredOnBranch>[0]);
+		}
 
 		function sessionInfo(ctx: ExtensionContext): SessionInfo {
 			return {
@@ -144,7 +164,10 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 
 		async function start(ctx: ExtensionContext) {
 			const started = performance.now();
+			const testRoot = process.env[TEST_ROOT_ENV];
+			root = pi.getFlag(TEST_FLAG) === true && testRoot ? resolve(testRoot) : defaultRoot;
 			const projectPath = await projectRoot(ctx.cwd);
+			globBase = projectPath ?? ctx.cwd;
 			const projectId = projectPath ? await projectIdFor(projectPath, root) : undefined;
 			store = new Store(root, projectId, projectPath ? basename(projectPath) : undefined);
 			await store.checkFormat();
@@ -159,10 +182,12 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			parseErrors = errors;
 			pendingCount = entries.filter((e) => e.status === "pending").length;
 			built = buildBlock(entries, store.scopes(), { budgetBytes: settings.scopeBudgetBytes });
+			const scoped = entries.filter((e) => e.status === "active").flatMap((e) => scopedEntry(e) ?? []);
 			if (existing) {
-				block = existing;
+				// Older blocks did not record their path-scoped entries: use the ones on disk.
+				block = existing.scoped ? existing : { ...existing, scoped };
 			} else {
-				block = { text: built.text, hash: built.hash, builtAt: now().toISOString(), projectId };
+				block = { text: built.text, hash: built.hash, builtAt: now().toISOString(), projectId, scoped };
 				pi.appendEntry(BLOCK_ENTRY, block);
 			}
 			if (projectPath && interactive && !store.readOnlyFormat) {
@@ -171,6 +196,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 					.then((commit) => writeMeta(store, projectPath, commit))
 					.catch(() => {});
 			}
+			rebuildDelivered(ctx);
 			updateStatus(ctx);
 			if (ctx.hasUI && expired.length > 0) {
 				const list = expired.map((e) => `${e.slug} (${e.scope})`).join(", ");
@@ -221,12 +247,38 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			}
 		});
 
+		// Path-scoped delivery: the first read, edit, write, or bash call on this branch that touches an
+		// entry's paths gets the entry's text appended to its result. Appending to the newest tool result
+		// keeps the cached prefix intact. Nested calls (from codemode scripts) do not reach the model
+		// directly, so they deliver nothing and leave the entry for a later direct call.
+		pi.on("tool_result", async (event, ctx) => {
+			await ready;
+			const scoped = block?.scoped;
+			if (!scoped || scoped.length === 0 || event.parentToolCallId || !globBase) return undefined;
+			const due = entriesForCall(scoped, event.toolName, event.input, { base: globBase, cwd: ctx.cwd }).filter((e) => !delivered.has(e.slug));
+			if (due.length === 0) return undefined;
+			for (const e of due) delivered.add(e.slug);
+			const data: DeliveredData = { slugs: due.map((e) => e.slug), toolCallId: event.toolCallId };
+			pi.appendEntry(DELIVERED_ENTRY, data);
+			return {
+				content: [...event.content, { type: "text" as const, text: `\n\n${deliveryText(due)}` }],
+				structuredContent: event.structuredContent,
+			};
+		});
+
+		// The delivered set follows the active branch, and a compaction summary may drop delivered text.
+		pi.on("session_tree", (_event, ctx) => rebuildDelivered(ctx));
+		pi.on("session_compact", (_event, ctx) => rebuildDelivered(ctx));
+
 		// Agent tools cannot write into the memory root. Entries without evidence are trusted as the
 		// user's own, and that trust depends on this.
 		pi.on("tool_call", (event, ctx) => {
 			const reason = "the memory directory is managed by the memory tools. Use remember, forget, or restore instead.";
 			if (isToolCallEventType("write", event) || isToolCallEventType("edit", event)) {
 				if (underRoot(event.input.path, root, ctx.cwd)) return { block: true, reason };
+			}
+			if (root !== defaultRoot && (isToolCallEventType("write", event) || isToolCallEventType("edit", event)) && underRoot(event.input.path, defaultRoot, ctx.cwd)) {
+				return { block: true, reason };
 			}
 			if (isToolCallEventType("bash", event) && namesRoot(event.input.command, root)) {
 				return { block: true, reason: `${reason} Use recall to read memory.` };

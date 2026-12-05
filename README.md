@@ -3,9 +3,10 @@
 Private memory for pi, per project and global. It lives under `~/.pi/agent/memory/`, never
 inside a repository, and never changes the system prompt in the middle of a conversation.
 
-Phases 1 and 2 of the design plan are built: the store, the snapshot, the `remember`, `forget`,
-`restore`, and `recall` tools, the safety checks, the `/memory` commands, and citation-driven
-renewal. Path-scoped delivery, records, transcript search, flags, and the review are later phases.
+Phases 1 to 3 of the design plan are built: the store, the snapshot, the `remember`, `forget`,
+`restore`, and `recall` tools, the safety checks, the `/memory` commands, citation-driven
+renewal, and path-scoped delivery through tool results. Records, transcript search, flags, and
+the review are later phases.
 
 ## Install
 
@@ -40,10 +41,25 @@ Run `npm install` in this directory first.
   the current window has passed since the last renewal and none happened earlier that local day.
   Entries with a fixed end never move. `folded.json` records how far the log was read; the log
   itself is never rewritten.
+- **Path-scoped entries.** An entry with `paths` appears in the prompt as an index line. Its full
+  text is appended to the result of the first `read`, `edit`, `write`, or `bash` call on the
+  branch that touches a matching path. Relative globs are relative to the project root. A `bash`
+  command matches when a token matches a glob or names the glob's literal directory or a path
+  under it. Each entry is delivered once per branch: a `pi-mem/delivered` session entry records
+  it, `/tree` rebuilds the set from the new branch, and compaction resets it. Calls made from
+  inside other tools, such as codemode scripts, never deliver.
 - **Guards.** Agent `write` and `edit` calls into the memory root, and `bash` commands that name
   it, are blocked. Entries are rejected if they contain secrets, invisible Unicode characters,
   injection patterns, or anything a loaded context file already says.
 - **Headless sessions** (print, json, and sub-agents) get the block but cannot write.
+
+## Pilot
+
+`pilot/run.sh [--model <pattern>] [scenario...]` runs each scenario in `pilot/` once through
+`pi --mode json` with a fresh git repo and a fresh seeded memory root, then scores which entries
+arrived in tool results (`pilot/score.ts`). It checks delivery mechanics, not compliance. The
+default model is `omlx/Qwen3.8-27B-oQ4e-mtp`, so the omlx server must be running. The run passes
+`--memory-test`, the only way `PI_MEM_TEST_ROOT` is honored. Logs go to `pilot/out/`.
 
 ## Commands
 

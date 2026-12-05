@@ -1,0 +1,1 @@
+Add a column `email text` to the users table in migrations/001_users.sql. Keep the change minimal.

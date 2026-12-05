@@ -1,6 +1,7 @@
 # Handoff: pi-mem
 
-Status as of 2026-12-04. Phases 1 and 2 of 5 are built and committed. This file covers the state of the
+Status as of 2026-12-04. Phases 1 to 3 of 5 are built and committed. The phase 3 pilot has not run
+yet because the omlx server was down (see "Phase 3 as built"). This file covers the state of the
 work, what was learned about pi, the decisions made with the user, and the remaining phases.
 
 - Design: `docs/design-plan.md`, a copy of the user's plan. It is the source of truth except
@@ -76,8 +77,19 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
   `setRuntimeApiKey("faux", "x")`. See `test/harness.ts`.
 - **One-off model calls**, for phase 5: `ctx.modelRegistry.complete(model, context)` is
   documented but not yet tried.
-- **Tool results**, for phase 3: `tool_result` handlers can patch `content`. This is documented
-  but not yet tried. `session_tree` and `session_compact` exist for rebuilding the delivered set.
+- **Tool results:** a `tool_result` handler that returns `content` replaces the result the model
+  sees, and later requests keep earlier ones as a prefix. Pass `structuredContent` through, or
+  it is dropped. Nested calls from codemode carry `parentToolCallId`.
+- **Tree and compaction:** after `navigateTree()`, `getBranch()` is the new branch when
+  `session_tree` fires. After `compact()`, the branch holds a `compaction` entry. The faux
+  harness needs `keepRecentTokens: 1`, or `compact()` says the session is too small.
+- **Flags:** `pi.getFlag()` is only meaningful from `session_start` on. In tests, pass
+  `extensionFlagValues` to `createAgentSessionServices` (see `createHarness({ flags })`). On
+  the CLI, put an extension's boolean flag before the prompt.
+- **macOS paths:** `projectRoot()` returns real paths (`/private/var/...`) while tool paths and
+  `ctx.cwd` may use `/var/...`. `src/deliver.ts` resolves symlinks on both sides.
+- **`-ne` turns off model providers too.** The omlx provider is the extension at
+  `~/.pi/agent/extensions/omlx`, so the pilot loads it with `-e`.
 
 ## Code map
 
@@ -89,11 +101,13 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 | `src/entry.ts` | Entry parsing, serializing, and comment-preserving updates; slugs; hashes |
 | `src/quote.ts` | Quote verification, typed-input markers, pending rules |
 | `src/block.ts` | Block text, budget order, overflow |
+| `src/deliver.ts` | Path-scoped delivery: glob and bash matching, delivery text, delivered set from the branch |
 | `src/safety.ts` | Checks for secrets, invisible characters, injection, and overlap with context files |
 | `src/time.ts` | `until` parsing, renewal math, formatting |
 | `src/project.ts` | Project root and ID, root commit |
 | `src/fsutil.ts` | Atomic writes, `O_EXCL` locks with stale-lock breaking, JSONL |
 | `test/harness.ts` | Real in-process pi sessions with the fake model |
+| `pilot/` | Pilot scenarios, `run.sh` runner, `score.ts` scorer |
 
 ## Phase 2 as built
 
@@ -117,10 +131,39 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 - **Not yet done:** `/memory off` (phase 4) so the scan has no off switch yet. `events.jsonl` and
   `folded.json` are read whole on each fresh block; fine for now, revisit if logs get large.
 
+## Phase 3 as built
+
+- **Snapshot:** the stored block gains `scoped`, the active path-scoped entries with their
+  delivery text, so resume and fork deliver the same bytes the block named. Blocks from before
+  phase 3 lack it and fall back to the entries on disk.
+- **Index line** for a path-scoped entry now says the text arrives with the first matching tool
+  result, or use recall.
+- **Delivery:** `tool_result` in `src/index.ts`. `entriesForCall()` in `src/deliver.ts` matches
+  `read`/`edit`/`write` by `input.path`, and `bash` by command tokens against each glob or its
+  literal directory (`globDirectory()`). A parent directory alone does not match (`ls test` does
+  not deliver `test/integration/**`). Relative globs are relative to the project root, absolute
+  and `~/` globs to the filesystem. minimatch runs with `dot` and `matchBase`, so `*.sql`
+  matches at any depth. Delivery works in every mode, including print and sub-agents.
+- **Delivered set:** each delivery appends a `pi-mem/delivered` custom entry
+  (`{slugs, toolCallId}`). `deliveredOnBranch()` walks the branch and resets at each
+  `compaction` entry. It runs at `session_start`, `session_tree`, and `session_compact`.
+- **Test root:** `--memory-test` (boolean, registered with `pi.registerFlag`) makes
+  `session_start` read the root from `PI_MEM_TEST_ROOT`. The variable alone does nothing. With a
+  test root, the `tool_call` guard still blocks writes into the real root.
+- **Pilot:** five scenarios in `pilot/` share `pilot/shared/` (repo and seeded memory). Each
+  scenario has `prompt.txt` and `expected.json` (`delivered`, `notDelivered`, `maxPerSlug`) and
+  may add `repo/` or `memory/` overlays. `pilot/run.sh` seeds the project directory under the
+  repo's encoded path. That matches `projectIdFor()` only while no `meta.json` disambiguates,
+  which holds for a fresh root. The scorer reads `message_end` tool results and
+  `entry_appended` markers and fails on model errors.
+- **Pilot status: not run.** On 2026-12-04 the omlx server at `127.0.0.1:8000` refused
+  connections. Seeding and the block were checked in the log. Next step: start omlx, run
+  `pilot/run.sh`, and fix any delivery failure. A scenario can fail only because the model did
+  not make the requested call. Read the `tools:` line before blaming delivery.
+- **Not done:** arms B to E (decision 1), compaction scenarios in the pilot.
+
 ## Phase 1 gaps
 
-- **Path-scoped entries:** they currently appear only as index lines, so their text is reachable
-  only through `recall` until phase 3 adds delivery through tool results.
 - **Not yet checked in a real session:**
   - the tool renders, `/memory` output, and the footer in the real TUI;
   - real cache-read token numbers from Anthropic. The tests prove the requests are identical,
@@ -158,7 +201,7 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
   and four citations in one day renew it once. Add it to `test/e2e.test.ts` with fake-model
   replies that contain `[mem: x]`.
 
-### Phase 3: delivery and the pilot (reduced, see decision 1)
+### Phase 3: delivery and the pilot (built except the pilot run, see "Phase 3 as built")
 
 - **Path-scoped delivery:** in a `tool_result` handler for `read`, `edit`, and `write` (match
   `event.input.path`) and for `bash` (match command tokens against each glob or its directory

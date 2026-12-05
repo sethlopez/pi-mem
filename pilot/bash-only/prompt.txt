@@ -1,0 +1,1 @@
+Use bash to run `ls test/integration` and list the file names. Do not read any file.

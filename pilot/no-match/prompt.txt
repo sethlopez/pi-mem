@@ -1,0 +1,1 @@
+Read src/app.ts and tell me what it exports. Do not read anything else.

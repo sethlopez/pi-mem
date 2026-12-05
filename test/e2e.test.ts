@@ -267,3 +267,124 @@ describe("citation", () => {
 		}
 	});
 });
+
+describe("path-scoped delivery", () => {
+	const RULE = "Run integration tests only with --runInBand.";
+	function toolResults(h: { runtime: { session: { sessionManager: { getBranch(): unknown[] } } } }) {
+		return (h.runtime.session.sessionManager.getBranch() as Array<{ type: string; message?: { role: string; content: unknown } }>)
+			.filter((e) => e.type === "message" && e.message?.role === "toolResult")
+			.map((e) => JSON.stringify(e.message!.content));
+	}
+
+	async function setup() {
+		const h = await createHarness();
+		const proj = await projectDir(h);
+		mkdirSync(join(proj, "entries"), { recursive: true });
+		writeFileSync(join(proj, "entries", "integration-band.md"), `---\nformat: 1\nslug: integration-band\ntitle: Integration test flags\nkind: instruction\npaths: ["test/integration/**"]\n---\n\n${RULE}\n`);
+		mkdirSync(join(h.cwd, "test", "integration"), { recursive: true });
+		mkdirSync(join(h.cwd, "src"), { recursive: true });
+		writeFileSync(join(h.cwd, "test", "integration", "db.test.ts"), "test('db')\n");
+		writeFileSync(join(h.cwd, "src", "a.ts"), "export {}\n");
+		await h.runtime.newSession();
+		await h.bind();
+		return h;
+	}
+
+	it("appends the entry to the first matching read, edit, write, or bash result, once per branch", async () => {
+		const h = await setup();
+		try {
+			h.respond(
+				{ tool: "read", args: { path: "src/a.ts" } },
+				{ tool: "read", args: { path: "test/integration/db.test.ts" } },
+				{ tool: "bash", args: { command: "ls test/integration" } },
+				"done",
+			);
+			await h.runtime.session.prompt("look around");
+			const first = memorySection(h.requests[0]!) ?? "";
+			assert.match(first, /\[integration-band\] Integration test flags \(instruction; applies to test\/integration\/\*\*; the text arrives/);
+			assert.doesNotMatch(first, /runInBand/);
+			const results = toolResults(h);
+			assert.equal(results.length, 3);
+			assert.doesNotMatch(results[0]!, /runInBand/);
+			assert.match(results[1]!, /\[private memory\][^"]*\[integration-band\][^"]*runInBand/);
+			assert.doesNotMatch(results[2]!, /runInBand/, "delivered once per branch");
+			// Earlier requests stay a prefix: delivery only changes the newest tool result.
+			for (let i = 1; i < h.requests.length; i++) {
+				const prev = h.requests[i - 1]!;
+				assert.deepEqual(h.requests[i]!.messages.slice(0, prev.messages.length), prev.messages);
+			}
+		} finally {
+			await h.dispose();
+		}
+	});
+
+	it("bash delivers through a command that names the glob's directory", async () => {
+		const h = await setup();
+		try {
+			h.respond({ tool: "bash", args: { command: "true --dir=test/integration" } }, "done");
+			await h.runtime.session.prompt("run them");
+			assert.match(toolResults(h)[0]!, /runInBand/);
+		} finally {
+			await h.dispose();
+		}
+	});
+
+	it("rebuilds the delivered set after tree navigation and resets it after compaction", async () => {
+		const h = await setup();
+		try {
+			await h.runtime.session.prompt("start");
+			const start = h.runtime.session.sessionManager.getLeafId()!;
+			h.respond({ tool: "read", args: { path: "test/integration/db.test.ts" } }, "done");
+			await h.runtime.session.prompt("read it");
+			assert.match(toolResults(h).at(-1)!, /runInBand/);
+
+			// Back to before the delivery: the other branch never saw it, so it arrives again.
+			await h.runtime.session.navigateTree(start);
+			h.respond({ tool: "read", args: { path: "test/integration/db.test.ts" } }, "done");
+			await h.runtime.session.prompt("read it on another branch");
+			assert.match(toolResults(h).at(-1)!, /runInBand/);
+			h.respond({ tool: "read", args: { path: "test/integration/db.test.ts" } }, "done");
+			await h.runtime.session.prompt("again");
+			assert.doesNotMatch(toolResults(h).at(-1)!, /runInBand/);
+
+			await h.runtime.session.compact();
+			h.respond({ tool: "read", args: { path: "test/integration/db.test.ts" } }, "done");
+			await h.runtime.session.prompt("after compaction");
+			assert.match(toolResults(h).at(-1)!, /runInBand/);
+		} finally {
+			await h.dispose();
+		}
+	});
+});
+
+describe("test root flag", () => {
+	it("honors PI_MEM_TEST_ROOT only with --memory-test", async () => {
+		const prior = process.env.PI_MEM_TEST_ROOT;
+		const { mkdtempSync } = await import("node:fs");
+		const { tmpdir } = await import("node:os");
+		const testRoot = mkdtempSync(join(tmpdir(), "pimem-testroot-"));
+		seed(join(testRoot, "global"), "from-test-root", "Seeded for the pilot.");
+		process.env.PI_MEM_TEST_ROOT = testRoot;
+		try {
+			const without = await createHarness();
+			try {
+				await without.runtime.session.prompt("hi");
+				assert.doesNotMatch(memorySection(without.requests.at(-1)!) ?? "", /from-test-root/);
+			} finally {
+				await without.dispose();
+			}
+			const withFlag = await createHarness({ flags: { "memory-test": true } });
+			try {
+				await withFlag.runtime.newSession();
+				await withFlag.bind();
+				await withFlag.runtime.session.prompt("hi");
+				assert.match(memorySection(withFlag.requests.at(-1)!) ?? "", /from-test-root/);
+			} finally {
+				await withFlag.dispose();
+			}
+		} finally {
+			if (prior === undefined) delete process.env.PI_MEM_TEST_ROOT;
+			else process.env.PI_MEM_TEST_ROOT = prior;
+		}
+	});
+});

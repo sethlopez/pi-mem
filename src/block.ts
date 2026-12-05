@@ -64,8 +64,10 @@ export function renderEntry(entry: Entry): string {
 		const warn = entry.truncated ? " [truncated]" : "";
 		return `- [${entry.slug}] (${meta.join("; ")})${warn}\n  ${body}`;
 	}
-	const globs = entry.paths ? `; applies to ${entry.paths.join(", ")}` : "";
-	return `- [${entry.slug}] ${oneLine(entry.title)} (${meta.join("; ")}${globs}; index only, use recall for the text)`;
+	if (entry.paths) {
+		return `- [${entry.slug}] ${oneLine(entry.title)} (${meta.join("; ")}; applies to ${entry.paths.join(", ")}; the text arrives with the first tool result that touches these paths, or use recall)`;
+	}
+	return `- [${entry.slug}] ${oneLine(entry.title)} (${meta.join("; ")}; index only, use recall for the text)`;
 }
 
 export function buildBlock(entries: Entry[], scopes: Scope[], options: BlockOptions = {}): BuiltBlock {

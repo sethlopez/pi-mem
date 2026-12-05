@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildBlock, compareForBudget } from "../src/block.ts";
+import { commandMatches, commandTokens, DELIVERED_ENTRY, deliveredOnBranch, entriesForCall, globDirectory, pathMatches, type ScopedEntry } from "../src/deliver.ts";
 import { type Entry, isValidSlug, parseEntry, serializeEntry, sha256, slugify, trimEvidence, updateEntryText } from "../src/entry.ts";
 import { type BranchEntry, INPUT_MARKER, markerHash, questionBefore, verifyQuote } from "../src/quote.ts";
 import { checkInjection, checkInvisible, checkSecrets, findInContextFiles } from "../src/safety.ts";
@@ -238,6 +239,50 @@ describe("block", () => {
 	it("renders facts and path-scoped entries as index lines", () => {
 		const b = buildBlock([entry({ slug: "f", kind: "fact", title: "DB port" }), entry({ slug: "p", title: "Fixture rules", paths: ["test/**"] })], ["project"]);
 		assert.match(b.text, /- \[f\] DB port \(fact; index only/);
-		assert.match(b.text, /- \[p\] Fixture rules \(instruction; applies to test\/\*\*; index only/);
+		assert.match(b.text, /- \[p\] Fixture rules \(instruction; applies to test\/\*\*; the text arrives with the first tool result/);
+	});
+});
+
+describe("path-scoped delivery", () => {
+	const where = { base: "/repo", cwd: "/repo" };
+	it("finds the literal directory part of a glob", () => {
+		assert.equal(globDirectory("test/integration/**"), "test/integration");
+		assert.equal(globDirectory("src/*.ts"), "src");
+		assert.equal(globDirectory("**/*.sql"), "");
+		assert.equal(globDirectory("docs/api.md"), "docs/api.md");
+		assert.equal(globDirectory("migrations/"), "migrations");
+	});
+	it("matches tool paths relative to the project root, from any cwd", () => {
+		assert.ok(pathMatches(["test/integration/**"], "test/integration/db.test.ts", where));
+		assert.ok(pathMatches(["test/integration/**"], "/repo/test/integration/a/b.ts", where));
+		assert.ok(pathMatches(["test/integration/**"], "integration/db.test.ts", { base: "/repo", cwd: "/repo/test" }));
+		assert.ok(pathMatches(["*.sql"], "db/schema/a.sql", where), "a glob without a slash matches the base name");
+		assert.ok(pathMatches(["./src/**"], "@src/x.ts", where));
+		assert.ok(!pathMatches(["test/integration/**"], "test/unit/a.ts", where));
+		assert.ok(!pathMatches(["test/**"], "/elsewhere/test/a.ts", where));
+		assert.ok(pathMatches(["/etc/hosts"], "/etc/hosts", where));
+	});
+	it("matches bash commands by path tokens or the glob's directory", () => {
+		assert.deepEqual(commandTokens("npm run test -- --dir=test/integration && cat 'a b'"), ["npm", "run", "test", "test/integration", "cat", "a", "b"]);
+		assert.ok(commandMatches(["test/integration/**"], "npx vitest test/integration", where));
+		assert.ok(commandMatches(["test/integration/**"], "ls test/integration/fixtures", where));
+		assert.ok(commandMatches(["test/integration/**"], "vitest --dir=test/integration", where));
+		assert.ok(commandMatches(["migrations/*.sql"], "psql -f migrations/001.sql", where));
+		assert.ok(!commandMatches(["test/integration/**"], "npm test", where));
+		assert.ok(!commandMatches(["test/integration/**"], "ls test", where), "a parent directory is not enough");
+		assert.ok(!commandMatches(["**/*.sql"], "ls db", where), "a glob with no literal directory needs a matching path");
+	});
+	it("delivers only for read, edit, write, and bash", () => {
+		const entries: ScopedEntry[] = [{ slug: "it", scope: "project", paths: ["test/integration/**"], text: "x" }];
+		assert.equal(entriesForCall(entries, "read", { path: "test/integration/a.ts" }, where).length, 1);
+		assert.equal(entriesForCall(entries, "edit", { path: "test/integration/a.ts" }, where).length, 1);
+		assert.equal(entriesForCall(entries, "bash", { command: "cat test/integration/a.ts" }, where).length, 1);
+		assert.equal(entriesForCall(entries, "grep", { path: "test/integration" }, where).length, 0);
+		assert.equal(entriesForCall(entries, "read", {}, where).length, 0);
+	});
+	it("rebuilds the delivered set from the branch and resets it at a compaction", () => {
+		const d = (slugs: string[]) => ({ type: "custom", customType: DELIVERED_ENTRY, data: { slugs, toolCallId: "t" } });
+		assert.deepEqual([...deliveredOnBranch([d(["a"]), { type: "message" }, d(["b"])])], ["a", "b"]);
+		assert.deepEqual([...deliveredOnBranch([d(["a"]), { type: "compaction" }, d(["b"])])], ["b"]);
 	});
 });

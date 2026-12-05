@@ -51,7 +51,7 @@ function stubUI(notices: string[]): ExtensionUIContext {
 	return ui as unknown as ExtensionUIContext;
 }
 
-export async function createHarness(opts: { contextFile?: string; now?: () => Date } = {}): Promise<Harness> {
+export async function createHarness(opts: { contextFile?: string; now?: () => Date; flags?: Record<string, boolean | string>; root?: string } = {}): Promise<Harness> {
 	const dir = mkdtempSync(join(tmpdir(), "pimem-e2e-"));
 	const agentDir = join(dir, "agent");
 	const cwd = join(dir, "proj");
@@ -71,13 +71,14 @@ export async function createHarness(opts: { contextFile?: string; now?: () => Da
 			return next ? next() : fauxAssistantMessage("ok");
 		}),
 	);
-	const extension = createMemoryExtension({ root: memoryRoot, settingsPath: join(agentDir, "settings.json"), now: opts.now });
+	const extension = createMemoryExtension({ root: opts.root ?? memoryRoot, settingsPath: join(agentDir, "settings.json"), now: opts.now });
 
 	const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
 		const services = await createAgentSessionServices({
 			cwd,
 			agentDir,
-			settingsManager: SettingsManager.inMemory({ compaction: { enabled: false } }),
+			settingsManager: SettingsManager.inMemory({ compaction: { enabled: false, keepRecentTokens: 1 } }),
+			extensionFlagValues: new Map(Object.entries(opts.flags ?? {})),
 			resourceLoaderOptions: { extensionFactories: [extension], noExtensions: true, noSkills: true },
 		});
 		services.modelRuntime.registerNativeProvider(faux.provider);
