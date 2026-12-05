@@ -1,13 +1,14 @@
 # Handoff: pi-mem
 
-Status as of 2026-12-04. Phases 1 to 3 of 5 are built and committed, and the phase 3 pilot passed
-5 of 5 on the local model (see "Phase 3 as built"). This file covers the state of the
-work, what was learned about pi, the decisions made with the user, and the remaining phases.
+Status as of 2026-12-04. Phases 1 to 3 of 5 are built and committed. The phase 3 pilot passed on
+two local models, and the model's `forget` now asks the user in a dialog. **Next: phase 4**
+(see "Remaining phases"). This file covers the state of the work, what was learned about pi, the
+decisions made with the user, and the remaining phases.
 
 - Design: `docs/design-plan.md`, a copy of the user's plan. It is the source of truth except
   where this file records a decision.
 - Usage: `README.md`.
-- Verify: `npm run check`, which runs typecheck and every test. 50 tests. The "under 50 ms with
+- Verify: `npm run check`, which runs typecheck and every test. 62 tests. The "under 50 ms with
   200 entries" test is timing-sensitive and fails when the machine is heavily loaded (seen at
   load average ~200, also without phase 2 code). Rerun it alone before suspecting a regression.
 
@@ -142,8 +143,8 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 - **Snapshot:** the stored block gains `scoped`, the active path-scoped entries with their
   delivery text, so resume and fork deliver the same bytes the block named. Blocks from before
   phase 3 lack it and fall back to the entries on disk.
-- **Index line** for a path-scoped entry now says the text arrives with the first matching tool
-  result, or use recall.
+- **Index line** for a path-scoped entry says the text arrives with the first tool result that
+  touches its paths. It does not mention recall (see "Index line wording" below).
 - **Delivery:** `tool_result` in `src/index.ts`. `entriesForCall()` in `src/deliver.ts` matches
   `read`/`edit`/`write` by `input.path`, and `bash` by command tokens against each glob or its
   literal directory (`globDirectory()`). A parent directory alone does not match (`ls test` does
@@ -181,24 +182,45 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
   was correct. `score.ts` judges touches with `entriesForCall()` from the block's `scoped` list and
   the session header's `cwd`. It also fails when a call touched an entry's paths and the entry
   never arrived.
-- **`forget` asks the user (decision 6).** In one Qwen run, the model followed `migration-style`,
-  then called `forget` on it, quoting "Keep the change minimal." from the task prompt. The quote
-  check alone would have passed in the TUI. Now the `forget` tool asks with `ctx.ui.confirm` after
-  the quote passes, showing the entry and the quote. In the TUI the dialog is `confirmDisplay()`
-  (`src/confirm.ts`), a `ctx.ui.custom` component that draws a `MemoryDisplay` with
-  `renderDisplay()`, so it looks like the transcript notices. Pi's `confirm()` draws title and
-  message in accent bold. RPC falls back to `ctx.ui.confirm`. Keys: arrows and enter, `y`/`n`,
-  escape answers no. Build it with the injected `theme`: pi's `DynamicBorder` and `keyHint` read a
-  global theme that is unset outside the TUI and throw "Theme not initialized". Declining returns an error that tells the
-  model to keep following the entry. With no UI it refuses. `/memory forget` does not ask: the user
-  typed it. The tool description also says the quote must be the user asking to drop the entry,
-  not a conflict with a task.
 - **Not done:** arms B to E (decision 1), compaction scenarios in the pilot.
+
+## Forget confirmation (decision 6)
+
+- **Why:** in one pilot run Qwen followed `migration-style`, then called `forget` on it, quoting
+  "Keep the change minimal." from the task prompt. The quote check passed, because the user did
+  type those words. Json mode refused only because it is read-only. In the TUI it would have
+  archived the entry silently.
+- **Flow:** `forget` in `src/ops.ts` takes an optional `confirm` callback, called after the quote
+  passes and the entry is found, before the lock. Declining returns `ok: false` telling the model
+  to keep following the entry and not to ask again unless the user does. A failed quote never
+  opens the dialog. The tool in `src/index.ts` refuses when `!ctx.hasUI`. `/memory forget` does
+  not ask, since the user typed it. The tool description says the quote must be the user asking to
+  drop the entry, not a conflict between an entry and a task.
+- **Dialog:** `confirmDisplay()` in `src/confirm.ts`. In the TUI it is a `ctx.ui.custom`
+  component that draws a `MemoryDisplay` with `renderDisplay()`, so it looks like the transcript
+  notices: amber `◇ forget <scope> memory? · <slug>`, the body in plain text, dim notes (the
+  quoted words, how to restore), then Yes/No. Keys: arrows and enter, `y`/`n`, escape answers no.
+  It reports pi as blocked with kind `permission`. In RPC it falls back to `ctx.ui.confirm` with
+  plain text.
+- **Why not pi's `confirm()`:** it joins title and message into one string and draws it all in
+  accent bold, and its options (`signal`, `timeout`, `blockedKind`) cannot change that. Embedding
+  our own ANSI codes in the strings does override the color (tested), but it depends on pi not
+  stripping them, and RPC clients would show the raw codes. pi's `ExtensionSelectorComponent`
+  already supports a plain `description`, which pi does not pass through to extensions. If pi
+  adds that, switch back to `confirm()`. The user decided to keep the custom dialog.
+- **Building it:** use the `theme` passed to the `custom` factory. pi's `DynamicBorder`,
+  `keyHint`, and `rawKeyHint` read a global theme that is unset outside the TUI and throw
+  "Theme not initialized", so `confirm.ts` draws its own border and hint line.
+- **Verified in the real TUI, 2026-12-04:** the user declined a `forget` quoting an unrelated
+  message (the entry stayed), confirmed a real one (archived), and approved the dialog's look.
+  The test entry `pilot-scenarios-location` has two archived copies in the user's real memory.
+  They are harmless and can stay.
 
 ## Phase 1 gaps
 
 - **Not yet checked in a real session:**
-  - the tool renders, `/memory` output, and the footer in the real TUI;
+  - `/memory` output and the footer in the real TUI. The `remember`, `forget`, and `recall`
+    renders and the forget dialog were seen working on 2026-12-04;
   - real cache-read token numbers from Anthropic. The tests prove the requests are identical,
     which is what caching needs, but they do not measure cache hits.
 - **Missing pieces:**
@@ -210,54 +232,32 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 
 ## Remaining phases
 
-### Phase 2: citation and renewal (done, see "Phase 2 as built")
+Phases 2 and 3 are done. See "Phase 2 as built" and "Phase 3 as built" above. Their original
+plans are in `docs/design-plan.md` and in git history of this file.
 
-- **Preamble:** add the citation rule. Cite an entry the model acts on as `[mem: <slug>]`, in
-  chat replies only, never in code, commits, PR text, or tool arguments. The preamble is in
-  `src/block.ts`. Changing it changes every new block, which is fine.
-- **Scan:** in `turn_end`, read `event.message`. If it is an assistant message whose
-  `stopReason` is not `aborted` or `error`, scan only its `type: "text"` blocks with
-  `/\[mem: ([a-z0-9-]+)\]/g`. Keep slugs that are in the block (`built.slugs`) or on disk, and
-  ignore the rest.
-- **Events:** append `{type:"cite", slug, at, session, message: messageEntryId}` to that scope's
-  `events.jsonl`. Skip in headless modes and when `/memory off` is set.
-- **Folding:** in `maintain()`, under the lock, fold new cite events into frontmatter before the
-  expiry step. Track how far folding got, for example with a byte offset in
-  `counters.json` or a `folded` file per scope. Never rewrite `events.jsonl`, which other
-  sessions append to.
-- **Rate limit:** a citation renews only when at least half the current window has passed since
-  `lastRenewed`, and when no renewal happened earlier the same local calendar day. Use
-  `renew()` in `src/time.ts` for the math. Entries with `renewable: false` never move.
-- **`/memory renew <slug>`:** one step with no rate limit. For a fixed entry, ask for a new end
-  with `ctx.ui.input`, as `restore` does.
-- **Exit test:** a cited entry's `expires` moves by the right window at the next fresh block,
-  and four citations in one day renew it once. Add it to `test/e2e.test.ts` with fake-model
-  replies that contain `[mem: x]`.
+### Phase 4: records, transcripts, flags (next)
 
-### Phase 3: delivery and the pilot (done, see "Phase 3 as built")
+Exit check from the design plan: `recall` finds a phrase from a past session without loading the
+whole session, and without blocking the TUI. Design sections to read first: "Tools" (`record`,
+`recall`, `flag`), "Transcript search", the storage table (`sessions.jsonl`, `counters.json`,
+`flags.jsonl`, `records/`), "Footer", and the mode table.
 
-- **Path-scoped delivery:** in a `tool_result` handler for `read`, `edit`, and `write` (match
-  `event.input.path`) and for `bash` (match command tokens against each glob or its directory
-  part), append the entry's full text to the result's `content`. Pi ships `minimatch`, but add
-  it as a dependency rather than relying on pi's copy.
-- **Delivered set:** deliver each entry once per branch. Rebuild the set from the active branch
-  on `session_tree` and clear it on `session_compact`. Store deliveries as custom entries so
-  the branch walk finds them.
-- **Pilot:** scenario directories, each with a repo, seeded memory, a prompt, and
-  `expected.json`, plus a bash runner using `pi --mode json`. Honor a test memory root only
-  behind a CLI flag registered with `pi.registerFlag`. The env var alone must not be enough,
-  so a repo's `.envrc` cannot redirect memory.
-
-### Phase 4: records, transcripts, flags
-
-- **New tools:** `record` and `flag`.
+- **New tools:** `record` and `flag`. Both write, so both follow decision 2 (refuse when
+  headless). Decide with the user whether `record` needs the forget-style confirm. It adds rather
+  than removes, so by decision 6's reasoning it should not.
 - **`sessions.jsonl`:** written at `session_start`. Mark a session as a sub-agent when it is
-  headless (`ctx.mode !== "tui" && ctx.mode !== "rpc"`).
+  headless (`ctx.mode !== "tui" && ctx.mode !== "rpc"`). This append is the one write headless
+  sessions make: the design's mode table records sub-agents so the review skips them. Per the
+  same table, headless and RPC sessions write no counters and no citation events.
 - **`counters.json`:** updated at `turn_end` under a short lock. It feeds the footer.
 - **Transcript search** in `recall`: stream JSONL files line by line, stop at 50 hits or 2
   seconds, label hits from abandoned branches, and support `around` and `include_tools`. Build
   a BM25 index past 50 MB.
-- **`/memory off`:** a custom entry marking the session.
+- **`/memory off`:** a custom entry marking the session. The citation scan in `turn_end` and the
+  new `flag` tool must check it. Entries are still injected and delivered.
+- **`recall` sources:** today `entries` and `archive`. Add `records` and `transcripts`, plus the
+  `around` and `include_tools` parameters. The source enum lives in the tool's schema in
+  `src/index.ts`.
 
 ### Phase 5: review
 
@@ -274,4 +274,9 @@ which should be verified first.
   string is a text reply, and `{tool, args}` is a tool call. Inspect `h.requests` to see
   exactly what pi sent. `memorySection()` replays system messages to get the current block.
 - Debug in a test file, not in `/tmp`, so imports resolve: write `test/dbg.ts`, run
-  `node test/dbg.ts`, then delete it.
+  `node test/dbg.ts`, then delete it. To see a TUI component in real colors, import `initTheme`
+  from the package and `theme` from
+  `node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js`, call
+  `initTheme("dark")`, and render it.
+- **Pilot:** start the omlx server, then `pilot/run.sh [--model <pattern>] [scenario...]`. Logs
+  are in `pilot/out/<timestamp>/`, which git ignores. A full run takes about 2 minutes on Qwen.
