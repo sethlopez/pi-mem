@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { type Entry, type Evidence, sha256, trimEvidence, updateEntryText } from "./entry.ts";
 import { atomicWrite, readText, tryLock } from "./fsutil.ts";
 import { applyChange, changeSlugs, staleReason } from "./changes.ts";
+import { crossProjectMatches } from "./promote.ts";
 import { Journal, newRunName } from "./review.ts";
 import { messageTexts } from "./sessionfile.ts";
 import { type DigestState, type HeldChange, heldChangeKey, type HeldRenewal, type Store } from "./store.ts";
@@ -107,6 +108,15 @@ export async function collectDigest(store: Store, now: Date): Promise<DigestItem
 		const touched = changeSlugs(change).map((s) => bySlug.get(s) as Entry);
 		items.push({ key: `change:${key}`, kind: "change", entry: touched[0] as Entry, change: { change, entries: touched } });
 	}
+	// Project entries another project holds too: offered for global scope, found without a model call.
+	const offered = new Set(state.changes.map(heldChangeKey));
+	for (const [slug, found] of await crossProjectMatches(store, entries)) {
+		const change: HeldChange = { kind: "global", slug, found, session: "", at: iso(now), because: "moving an entry to global memory always asks you" };
+		const key = heldChangeKey(change);
+		const entry = bySlug.get(slug);
+		if (offered.has(key) || !entry) continue;
+		items.push({ key: `change:${key}`, kind: "change", entry, change: { change, entries: [entry] } });
+	}
 	const soon = now.getTime() + EXPIRING_DAYS * DAY_MS;
 	for (const entry of entries) {
 		const end = parseIso(entry.expires)?.getTime();
@@ -123,12 +133,14 @@ export async function collectDigest(store: Store, now: Date): Promise<DigestItem
 export interface DigestOutcome {
 	item: DigestItem;
 	/** What happened, for the summary. */
-	result: "accepted" | "renewed" | "kept" | "snoozed" | "dropped" | "expires" | "skipped" | "applied";
+	result: "accepted" | "renewed" | "kept" | "snoozed" | "dropped" | "expires" | "skipped" | "applied" | "waits";
 	note?: string;
 }
 
 export interface ApplyDigestOptions {
 	now: Date;
+	/** The worktree promotions into repository files are written to. */
+	worktree?: string;
 	/** A new end for a fixed entry the user chose to renew. Undefined skips it. */
 	askUntil?: (entry: Entry) => Promise<string | undefined>;
 }
@@ -254,9 +266,16 @@ export async function applyDigest(store: Store, items: DigestItem[], selected: R
 				}
 				const key = heldChangeKey(change);
 				state.changes = state.changes.filter((c) => heldChangeKey(c) !== key);
-				stateChanged = true;
 				const j = await open();
-				const done = await applyChange({ store, now, backup: (path) => j.backup("digest", path) }, change);
+				const done = await applyChange({ store, now, backup: (path) => j.backup("digest", path), written: (path, text) => j.write({ type: "written", session: "digest", path, hash: sha256(text) }), ...(opts.worktree ? { worktree: opts.worktree } : {}) }, change);
+				if (!done.ok && done.wait) {
+					// Refused for now, for example a promotion target with unstaged changes: it stays.
+					state.changes.push(change);
+					stateChanged = true;
+					outcomes.push({ item, result: "waits", note: done.reason });
+					continue;
+				}
+				stateChanged = true;
 				outcomes.push({ item, result: done.ok ? "applied" : "skipped", note: done.ok ? done.note : done.reason });
 				continue;
 			}

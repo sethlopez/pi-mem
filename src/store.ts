@@ -105,7 +105,17 @@ export type HeldChange =
 	| (ChangeSource & { kind: "drift"; slug: string; from: string; text: string })
 	| (ChangeSource & { kind: "trim"; slug: string })
 	/** `evidence`: the user's words that say the condition was met, verified at review time. */
-	| (ChangeSource & { kind: "condition"; slug: string; evidence: Evidence });
+	| (ChangeSource & { kind: "condition"; slug: string; evidence: Evidence })
+	/**
+	 * Promotion into a repository file: `target` is relative to the worktree (`AGENTS.md`, `docs/x.md`),
+	 * `text` what to add (the body when absent), `heading` the section to add it under, `from` the
+	 * body's hash when proposed.
+	 */
+	| (ChangeSource & { kind: "promote"; slug: string; target: string; text?: string; heading?: string; from: string })
+	/** Promotion from project to global. `found`: other projects holding the same entry, when code found it. */
+	| (ChangeSource & { kind: "global"; slug: string; found?: string[] });
+
+export const HELD_CHANGE_KINDS = ["merge", "contradiction", "drift", "trim", "condition", "promote", "global"] as const;
 
 /** A held change's identity, for snoozes and deduplication. */
 export function heldChangeKey(c: HeldChange): string {
@@ -116,6 +126,8 @@ export function heldChangeKey(c: HeldChange): string {
 			return `contradiction:${c.older}:${c.newer}`;
 		case "drift":
 			return `drift:${c.slug}:${c.from}`;
+		case "promote":
+			return `promote:${c.slug}:${c.target}`;
 		default:
 			return `${c.kind}:${c.slug}`;
 	}
@@ -432,7 +444,7 @@ export class Store {
 			const snoozed: Record<string, string> = {};
 			for (const [key, until] of Object.entries(raw.snoozed ?? {})) if (typeof until === "string") snoozed[key] = until;
 			const kept = Array.isArray(raw.kept) ? raw.kept.filter((k): k is string => typeof k === "string") : [];
-			const kinds = new Set(["merge", "contradiction", "drift", "trim", "condition"]);
+			const kinds = new Set<string>(HELD_CHANGE_KINDS);
 			const changes = Array.isArray(raw.changes) ? raw.changes.filter((c) => c && kinds.has(c.kind) && typeof c.session === "string" && typeof c.at === "string") : [];
 			return { held, changes, snoozed, kept };
 		} catch {

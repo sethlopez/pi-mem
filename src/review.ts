@@ -15,11 +15,12 @@ import { appendJsonLine, atomicCreate, atomicWrite, readJsonLines, readText, try
 import { DEFAULT_SCOPE_BUDGET_BYTES } from "./block.ts";
 import { applyChange, bodyFingerprint, changeSlugs, needsUser, orderContradiction, overCap, staleReason } from "./changes.ts";
 import { prepareEntry, type RememberParams } from "./ops.ts";
+import { checkPromotionText, projectBoundPaths, promotionTarget } from "./promote.ts";
 import { type BranchEntry, messageText, typedMessageIds, verifyQuote } from "./quote.ts";
 import { loadSession } from "./sessionfile.ts";
 import { type Counters, type HeldChange, heldChangeKey, type ReviewedSession, type Store } from "./store.ts";
 import { iso, mayRenew, parseIso, renew, stamp } from "./time.ts";
-import { updateEntryText } from "./entry.ts";
+import { sha256, updateEntryText } from "./entry.ts";
 
 /** A review run can wait on slow model calls, so its lock is stale only after six hours or a dead process. */
 const REVIEW_LOCK_STALE_MS = 6 * 3_600_000;
@@ -72,12 +73,14 @@ export const REVIEW_SYSTEM = [
 	"5. drift: an existing entry whose text says more than, or something different from, what the user said in its quotes. text is the corrected body, no broader than the quotes. Only for entries that list what the user said.",
 	"6. trims: entries marked over the prompt budget that are least worth keeping: stale, narrow, or covered by another entry.",
 	"7. conditions: entries with an end condition (until ...) that a typed user message in this session says is met. quote is the user's exact words saying so.",
+	"8. promotions: existing project entries the user said belong in the repository's own instructions, for every contributor: AGENTS.md, or a markdown file under docs/. target is the path relative to the repository root. heading is an existing section to add it under, if one fits. text is what to add, written for that file; omit it to use the entry's text.",
+	"9. global: existing project entries the user said apply in every project, not only this one.",
 	"",
 	"Skip: anything that only mattered for that task, trivial or easy-to-look-up facts, raw dumps, anything the context files already say, anything an existing entry already says, and the session's flags unless the conversation shows the user meant it beyond the task. Never propose a change to an entry because of what the assistant said; only what the user said counts.",
 	"",
 	"Each new entry, and each condition, needs quote: the user's exact words, one contiguous span of one typed user message, at most 500 characters, no ellipses. Copy it character for character. text is the instruction as it should be followed, at most 600 characters, and no broader than the quote. Default scope is project; use global only when the user said it applies everywhere. until only when the user gave an end: 3d, 2w, 1m, a weekday, a date, or permanent for \"always\" or \"from now on\". condition for an end that is an event.",
 	"",
-	'Reply shape: {"entries":[{"title":"...","text":"...","quote":"...","message":"<message id>","kind":"instruction|preference|fact|lesson","scope":"project|global","until":"...","condition":"...","paths":["..."],"why":"..."}],"renewals":[{"slug":"...","why":"..."}],"merges":[{"keep":"...","drop":["..."],"text":"...","why":"..."}],"contradictions":[{"a":"...","b":"...","why":"..."}],"drift":[{"slug":"...","text":"...","why":"..."}],"trims":[{"slug":"...","why":"..."}],"conditions":[{"slug":"...","quote":"...","why":"..."}]}',
+	'Reply shape: {"entries":[{"title":"...","text":"...","quote":"...","message":"<message id>","kind":"instruction|preference|fact|lesson","scope":"project|global","until":"...","condition":"...","paths":["..."],"why":"..."}],"renewals":[{"slug":"...","why":"..."}],"merges":[{"keep":"...","drop":["..."],"text":"...","why":"..."}],"contradictions":[{"a":"...","b":"...","why":"..."}],"drift":[{"slug":"...","text":"...","why":"..."}],"trims":[{"slug":"...","why":"..."}],"conditions":[{"slug":"...","quote":"...","why":"..."}],"promotions":[{"slug":"...","target":"AGENTS.md","heading":"...","text":"...","why":"..."}],"global":[{"slug":"...","why":"..."}]}',
 	"Omit optional fields and empty lists you do not need. With nothing to report, reply {}.",
 ].join("\n");
 
@@ -218,6 +221,19 @@ export interface ConditionProposal {
 	why?: string;
 }
 
+export interface PromotionProposal {
+	slug: string;
+	target: string;
+	heading?: string;
+	text?: string;
+	why?: string;
+}
+
+export interface GlobalProposal {
+	slug: string;
+	why?: string;
+}
+
 export interface Proposals {
 	entries: EntryProposal[];
 	renewals: RenewalProposal[];
@@ -226,6 +242,8 @@ export interface Proposals {
 	drift?: DriftProposal[];
 	trims?: TrimProposal[];
 	conditions?: ConditionProposal[];
+	promotions?: PromotionProposal[];
+	global?: GlobalProposal[];
 }
 
 function str(v: unknown): string | undefined {
@@ -291,7 +309,18 @@ export function parseProposals(reply: string): Proposals {
 		const quote = str(c.quote);
 		return s && quote ? [{ slug: s, quote, ...why(c) }] : [];
 	});
+	const promotions = list(raw.promotions).flatMap((p): PromotionProposal[] => {
+		const s = slug(p.slug);
+		const target = str(p.target);
+		return s && target ? [{ slug: s, target, ...(str(p.heading) ? { heading: str(p.heading) } : {}), ...(str(p.text) ? { text: str(p.text) } : {}), ...why(p) }] : [];
+	});
+	const global = list(raw.global).flatMap((g): GlobalProposal[] => {
+		const s = slug(g.slug);
+		return s ? [{ slug: s, ...why(g) }] : [];
+	});
 	const out: Proposals = { entries, renewals };
+	if (promotions.length > 0) out.promotions = promotions;
+	if (global.length > 0) out.global = global;
 	if (merges.length > 0) out.merges = merges;
 	if (contradictions.length > 0) out.contradictions = contradictions;
 	if (drift.length > 0) out.drift = drift;
@@ -308,6 +337,8 @@ type JournalLine =
 	| { type: "proposals"; session: string; proposals: Proposals; base?: string; tokens: number }
 	/** Before a file changes. `backup` is a file in the run's `backups/`; absent means the file did not exist. */
 	| { type: "backup"; session: string; path: string; backup?: string }
+	/** A file outside the memory root as the run left it, so undo can tell whether the user changed it since. */
+	| { type: "written"; session: string; path: string; hash: string }
 	| { type: "done"; session: string; counters: Counters }
 	| { type: "end"; at: string }
 	| { type: "undone"; at: string };
@@ -355,10 +386,14 @@ export class Journal {
 	}
 }
 
-/** Puts back every file a set of backup lines covers, newest first, so the oldest copy wins. */
-async function restoreBackups(dir: string, lines: Array<Extract<JournalLine, { type: "backup" }>>): Promise<string[]> {
+/**
+ * Puts back every file a set of backup lines covers, newest first, so the oldest copy wins. Files
+ * in `keep` are left alone.
+ */
+async function restoreBackups(dir: string, lines: Array<Extract<JournalLine, { type: "backup" }>>, keep: ReadonlySet<string> = new Set()): Promise<string[]> {
 	const restored: string[] = [];
 	for (const line of [...lines].reverse()) {
+		if (keep.has(line.path)) continue;
 		if (line.backup) {
 			const text = await readText(join(dir, "backups", line.backup));
 			if (text === undefined) continue;
@@ -519,6 +554,36 @@ function proposedChanges(proposals: Proposals, session: string, base: Date, bran
 			continue;
 		}
 		changes.push({ kind: "condition", slug: c.slug, evidence: verified.evidence, ...src(c.why) });
+	}
+	for (const p of proposals.promotions ?? []) {
+		const e = bySlug.get(p.slug);
+		if (!e || e.scope !== "project") {
+			skip(p.slug, "promotions are for existing project entries");
+			continue;
+		}
+		const target = promotionTarget(p.target);
+		if ("error" in target) {
+			skip(p.slug, `not promoted: ${target.error}`);
+			continue;
+		}
+		const bad = checkPromotionText(p.text ?? e.body);
+		if (bad) {
+			skip(p.slug, `not promoted: ${bad}`);
+			continue;
+		}
+		changes.push({ kind: "promote", slug: p.slug, target: target.path, from: bodyFingerprint(e), ...(p.text ? { text: p.text } : {}), ...(p.heading ? { heading: p.heading } : {}), ...src(p.why) });
+	}
+	for (const g of proposals.global ?? []) {
+		const e = bySlug.get(g.slug);
+		if (!e || e.scope !== "project") {
+			skip(g.slug, "only an existing project entry can move to global");
+			continue;
+		}
+		if (projectBoundPaths(e)) {
+			skip(g.slug, "its paths are relative to this project");
+			continue;
+		}
+		changes.push({ kind: "global", slug: g.slug, ...src(g.why) });
 	}
 	return { changes, skipped };
 }
@@ -794,6 +859,8 @@ export interface UndoResult {
 	reason?: string;
 	run?: string;
 	restored: string[];
+	/** Repository files left as they are: changed since the run wrote them. */
+	kept: string[];
 	sessions: number;
 }
 
@@ -803,10 +870,10 @@ export interface UndoResult {
  * earlier runs, newest first.
  */
 export async function undoReview(store: Store, now = new Date()): Promise<UndoResult> {
-	if (!store.projectId) return { ok: false, reason: "there is no project here", restored: [], sessions: 0 };
-	if (store.readOnlyFormat) return { ok: false, reason: "memory is read-only", restored: [], sessions: 0 };
+	if (!store.projectId) return { ok: false, reason: "there is no project here", restored: [], kept: [], sessions: 0 };
+	if (store.readOnlyFormat) return { ok: false, reason: "memory is read-only", restored: [], kept: [], sessions: 0 };
 	const lock = await tryLock(store.reviewLockPath(), 0, REVIEW_LOCK_STALE_MS);
-	if (!lock) return { ok: false, reason: "a review of this project is running", restored: [], sessions: 0 };
+	if (!lock) return { ok: false, reason: "a review of this project is running", restored: [], kept: [], sessions: 0 };
 	try {
 		for (const name of (await runDirs(store)).reverse()) {
 			const journal = new Journal(join(store.reviewRunsDir(), name));
@@ -816,8 +883,16 @@ export async function undoReview(store: Store, now = new Date()): Promise<UndoRe
 			// Entry files are shared with other sessions: hold both scope locks while putting them back.
 			const scopes = await store.writeLocks(store.scopes());
 			let restored: string[];
+			// A repository file the user changed after the run wrote it keeps the user's work.
+			const kept: string[] = [];
+			const last = new Map<string, string>();
+			for (const l of lines) if (l.type === "written") last.set(l.path, l.hash);
+			for (const [path, hash] of last) {
+				const now = await readText(path);
+				if ((now === undefined ? "gone" : sha256(now)) !== hash) kept.push(path);
+			}
 			try {
-				restored = await restoreBackups(journal.dir, lines.filter((l): l is Extract<JournalLine, { type: "backup" }> => l.type === "backup"));
+				restored = await restoreBackups(journal.dir, lines.filter((l): l is Extract<JournalLine, { type: "backup" }> => l.type === "backup"), new Set(kept));
 			} finally {
 				await scopes.release();
 			}
@@ -826,9 +901,9 @@ export async function undoReview(store: Store, now = new Date()): Promise<UndoRe
 			await store.addCounters(back);
 			if (!lines.some((l) => l.type === "end")) await journal.write({ type: "end", at: iso(now) });
 			await journal.write({ type: "undone", at: iso(now) });
-			return { ok: true, run: name, restored, sessions: done.length };
+			return { ok: true, run: name, restored, kept, sessions: done.length };
 		}
-		return { ok: false, reason: "no review run to undo", restored: [], sessions: 0 };
+		return { ok: false, reason: "no review run to undo", restored: [], kept: [], sessions: 0 };
 	} finally {
 		await lock.release();
 	}

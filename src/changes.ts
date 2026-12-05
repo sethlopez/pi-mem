@@ -5,10 +5,13 @@
  * Every file is backed up through `backup` before it changes, so undo-review covers it.
  */
 
+import { promises as fs } from "node:fs";
+import { join } from "node:path";
 import { buildBlock } from "./block.ts";
 import { type Entry, type Evidence, MAX_BODY_CHARS, type Scope, sha256, trimEvidence, updateEntryText } from "./entry.ts";
-import { atomicWrite, readText } from "./fsutil.ts";
+import { atomicCreate, atomicWrite, readText } from "./fsutil.ts";
 import { archive } from "./ops.ts";
+import { checkPromotionText, projectBoundPaths, promotionTarget, targetBlocked, writePromotion } from "./promote.ts";
 import { checkStoredText } from "./safety.ts";
 import type { HeldChange, Store } from "./store.ts";
 import { iso, parseIso } from "./time.ts";
@@ -18,9 +21,14 @@ export interface ChangeContext {
 	now: Date;
 	/** Called with each path before it is written or removed. */
 	backup: (path: string) => Promise<void>;
+	/** The worktree promotions into repository files are written to. */
+	worktree?: string;
+	/** Called after a file outside the memory root is written, with its new text. */
+	written?: (path: string, text: string) => Promise<void>;
 }
 
-export type ChangeOutcome = { ok: true; note: string } | { ok: false; reason: string };
+/** `wait`: the change could not apply now but may later, so it stays in the digest. */
+export type ChangeOutcome = { ok: true; note: string } | { ok: false; reason: string; wait?: boolean };
 
 /** Hash of an entry's body as stored now: identifies the text a drift rewrite was proposed for. */
 export function bodyFingerprint(entry: Entry): string {
@@ -71,6 +79,10 @@ export function needsUser(c: HeldChange, bySlug: Map<string, Entry>): string | u
 	switch (c.kind) {
 		case "condition":
 			return "archiving for a met condition always asks you";
+		case "promote":
+			return "a promotion into a repository file always asks you";
+		case "global":
+			return "moving an entry to global memory always asks you";
 		case "merge": {
 			const losing = c.drop.map(get).filter((e): e is Entry => !!e && hand(e));
 			if (losing.length > 0) return `${losing.map((e) => e.slug).join(", ")} ${losing.length === 1 ? "was" : "were"} written or edited by hand`;
@@ -104,6 +116,8 @@ export function staleReason(c: HeldChange, bySlug: Map<string, Entry>): string |
 		if (scopes.size > 1) return "the entries are in different scopes";
 	}
 	if (c.kind === "drift" && bodyFingerprint(bySlug.get(c.slug) as Entry) !== c.from) return `${c.slug} changed since the review proposed the rewrite`;
+	if (c.kind === "promote" && bodyFingerprint(bySlug.get(c.slug) as Entry) !== c.from) return `${c.slug} changed since the review proposed the promotion`;
+	if (c.kind === "global" && bySlug.get(c.slug)?.scope !== "project") return `${c.slug} is already global`;
 	return undefined;
 }
 
@@ -119,7 +133,7 @@ async function rewrite(ctx: ChangeContext, entry: Entry, changes: Record<string,
 	await atomicWrite(entry.path, updateEntryText(text, changes, body));
 }
 
-async function retire(ctx: ChangeContext, entry: Entry, reason: "merged" | "superseded" | "trimmed" | "met", evidence?: Evidence): Promise<string> {
+async function retire(ctx: ChangeContext, entry: Entry, reason: "merged" | "superseded" | "trimmed" | "met" | "promoted", evidence?: Evidence): Promise<string> {
 	await ctx.backup(entry.path);
 	const changes: Record<string, unknown> = { archived: reason, archivedAt: iso(ctx.now) };
 	if (evidence) changes.evidence = trimEvidence([...entry.evidence, evidence]);
@@ -143,6 +157,41 @@ function mergedEvidence(keep: Entry, drops: Entry[]): Evidence[] {
 	const [first, ...rest] = keep.evidence;
 	const others = [...rest, ...drops.flatMap((d) => d.evidence)].sort((a, b) => (a.at ?? "").localeCompare(b.at ?? ""));
 	return trimEvidence(first ? [first, ...others] : others);
+}
+
+/**
+ * Writes an entry into a repository file as an uncommitted change, then archives it as promoted:
+ * the file now says it. Refused, and left waiting, while the file has changes of the user's own.
+ */
+async function promote(ctx: ChangeContext, entry: Entry, c: Extract<HeldChange, { kind: "promote" }>): Promise<ChangeOutcome> {
+	if (!ctx.worktree) return { ok: false, reason: "this session is not in a git worktree", wait: true };
+	const target = promotionTarget(c.target);
+	if ("error" in target) return { ok: false, reason: target.error };
+	const text = c.text ?? entry.body;
+	const bad = checkPromotionText(text);
+	if (bad) return { ok: false, reason: bad };
+	const blocked = await targetBlocked(ctx.worktree, target.path);
+	if (blocked) return { ok: false, reason: blocked, wait: true };
+	const path = join(ctx.worktree, target.path);
+	await ctx.backup(path);
+	const after = await writePromotion(ctx.worktree, target.path, text, c.heading);
+	await ctx.written?.(path, after);
+	const where = await retire(ctx, entry, "promoted", { via: "manual", at: iso(ctx.now), quote: `/memory digest: promoted to ${path}` });
+	return { ok: true, note: `written to ${path} (uncommitted; see git diff); ${entry.slug} archived (${where})` };
+}
+
+/** Moves a project entry to global scope, unchanged but for a note in its evidence. */
+async function toGlobal(ctx: ChangeContext, entry: Entry): Promise<ChangeOutcome> {
+	if (projectBoundPaths(entry)) return { ok: false, reason: `${entry.slug} has paths relative to this project` };
+	const text = await readText(entry.path);
+	if (text === undefined) return { ok: false, reason: `${entry.slug} was just archived by another session` };
+	const target = ctx.store.entryPath("global", entry.slug);
+	await ctx.backup(target);
+	const content = updateEntryText(text, { evidence: trimEvidence([...entry.evidence, { via: "manual", at: iso(ctx.now), quote: "/memory digest: moved to global" }]) });
+	if (!(await atomicCreate(target, content))) return { ok: false, reason: `a global entry named "${entry.slug}" already exists` };
+	await ctx.backup(entry.path);
+	await fs.rm(entry.path, { force: true });
+	return { ok: true, note: `${entry.slug} now applies in every project (${ctx.store.displayPath(target)})` };
 }
 
 /**
@@ -192,6 +241,10 @@ export async function applyChange(ctx: ChangeContext, c: HeldChange): Promise<Ch
 				const where = await retire(ctx, get(c.slug), "met", c.evidence);
 				return { ok: true, note: `${c.slug} archived: its condition was met (${where})` };
 			}
+			case "promote":
+				return await promote(ctx, get(c.slug), c);
+			case "global":
+				return await toGlobal(ctx, get(c.slug));
 		}
 	} catch (err) {
 		return { ok: false, reason: (err as Error).message };

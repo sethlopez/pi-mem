@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { describe, it } from "node:test";
 import { digestItemLines } from "../src/digest.ts";
 import { applyDigest, collectDigest, type DigestItem } from "../src/digestitems.ts";
 import { restore } from "../src/ops.ts";
+import { insertPromotion, promotionTarget } from "../src/promote.ts";
 import { sha256 } from "../src/entry.ts";
 import { markerHash } from "../src/quote.ts";
 import { relink, relinkCandidate } from "../src/relink.ts";
@@ -632,6 +634,147 @@ describe("review changes", () => {
 		assert.deepEqual(await collectDigest(store, NOW), []);
 		await applyDigest(store, [], new Set(), { now: NOW });
 		assert.deepEqual((await store.readDigest()).changes, []);
+	});
+});
+
+describe("promotions", () => {
+	function put(store: Store, slug: string, body: string, opts: { paths?: string } = {}) {
+		mkdirSync(store.entriesDir("project"), { recursive: true });
+		const ev = `evidence:\n  - via: remember\n    session: s0\n    message: m-${slug}\n    at: 2026-11-20T10:00:00Z\n    quote: "${body}"\n`;
+		writeFileSync(store.entryPath("project", slug), `---\nslug: ${slug}\ntitle: ${slug}\nstatus: active\ncreated: 2026-11-20T10:00:00Z\nexpires: 2026-12-20T00:00:00Z\nrenewable: true\nrenewals: 1\n${opts.paths ?? ""}bodyHash: ${sha256(body)}\n${ev}---\n\n${body}\n`);
+	}
+
+	function repo(): string {
+		const dir = mkdtempSync(join(tmpdir(), "pimem-repo-"));
+		const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { cwd: dir });
+		git("init", "-q");
+		writeFileSync(join(dir, "AGENTS.md"), "# Agents\n\n## Style\n\nUse tabs.\n\n## Testing\n\nRun npm test.\n");
+		git("add", ".");
+		git("commit", "-q", "-m", "init");
+		return dir;
+	}
+
+	const reply = (o: Record<string, unknown>) => JSON.stringify(o);
+
+	it("accepts only AGENTS.md and markdown under docs/", () => {
+		assert.deepEqual(promotionTarget("./AGENTS.md"), { path: "AGENTS.md" });
+		assert.deepEqual(promotionTarget("src/AGENTS.md"), { path: "src/AGENTS.md" });
+		assert.deepEqual(promotionTarget("docs/style.md"), { path: "docs/style.md" });
+		for (const bad of ["README.md", "../AGENTS.md", "/etc/AGENTS.md", "docs/x.txt", ".github/AGENTS.md", "~/AGENTS.md", "docs/../../x.md"]) assert.ok("error" in promotionTarget(bad), bad);
+	});
+
+	it("adds text under a heading or at the end", () => {
+		const file = "# A\n\n## Style\n\nUse tabs.\n\n## Testing\n\nRun npm test.\n";
+		assert.equal(insertPromotion(file, "Use pnpm.", "style"), "# A\n\n## Style\n\nUse tabs.\n\nUse pnpm.\n\n## Testing\n\nRun npm test.\n");
+		assert.equal(insertPromotion(file, "Use pnpm.", "## Testing"), `${file}\nUse pnpm.\n`);
+		assert.equal(insertPromotion(file, "Use pnpm.", "Missing"), `${file}\nUse pnpm.\n`);
+		assert.equal(insertPromotion(undefined, "Use pnpm."), "Use pnpm.\n");
+	});
+
+	it("parses promotions and global moves", () => {
+		const p = parseProposals(reply({ promotions: [{ slug: "A", target: "AGENTS.md", heading: "Style" }, { slug: "b" }], global: [{ slug: "C", why: "everywhere" }] }));
+		assert.deepEqual(p.promotions, [{ slug: "a", target: "AGENTS.md", heading: "Style" }]);
+		assert.deepEqual(p.global, [{ slug: "c", why: "everywhere" }]);
+	});
+
+	it("always holds a promotion, writes it as an uncommitted edit, refuses while the file has unstaged changes, and undo puts it back", async () => {
+		const { store, sessions } = setup();
+		const dir = repo();
+		put(store, "use-pnpm", "Use pnpm, never npm.");
+		listSession(store, { session: "s1", file: writeSession(sessions, "s1", CHAT, { at: "2026-12-03T10:00:00.000Z" }), started: "2026-12-03T00:00:00Z" });
+		const r = await runReview(store, reviewOpts(fakeAsk([reply({ promotions: [{ slug: "use-pnpm", target: "AGENTS.md", heading: "Testing", why: "for every contributor" }, { slug: "use-pnpm", target: "README.md" }] })])));
+		assert.deepEqual(r.changes.map((c) => c.kind), ["skipped", "held"]);
+		const items = await collectDigest(store, NOW);
+		assert.equal(items.length, 1);
+		const { headline, lines } = digestItemLines(items[0] as DigestItem);
+		assert.match(headline, /promote into the repository · project use-pnpm → AGENTS\.md/);
+		assert.match(lines.join("\n"), /entry use-pnpm: Use pnpm, never npm\.\n  you said "Use pnpm, never npm\." \(session s0/);
+		assert.match(lines.join("\n"), /adds to AGENTS\.md under "Testing"/);
+
+		// The user's own edit blocks it; the item keeps waiting.
+		const original = readFileSync(join(dir, "AGENTS.md"), "utf8");
+		writeFileSync(join(dir, "AGENTS.md"), `${original}\nmine\n`);
+		const blocked = await applyDigest(store, items, new Set(items.map((i) => i.key)), { now: NOW, worktree: dir });
+		assert.deepEqual(blocked.outcomes.map((o) => o.result), ["waits"]);
+		assert.match(blocked.outcomes[0]?.note ?? "", /unstaged changes/);
+		assert.equal((await store.loadAll()).entries.length, 1);
+		writeFileSync(join(dir, "AGENTS.md"), original);
+
+		const again = await collectDigest(store, NOW);
+		assert.equal(again.length, 1);
+		const done = await applyDigest(store, again, new Set(again.map((i) => i.key)), { now: NOW, worktree: dir });
+		assert.deepEqual(done.outcomes.map((o) => o.result), ["applied"]);
+		assert.equal(readFileSync(join(dir, "AGENTS.md"), "utf8"), "# Agents\n\n## Style\n\nUse tabs.\n\n## Testing\n\nRun npm test.\n\nUse pnpm, never npm.\n");
+		assert.equal((await store.loadAll()).entries.length, 0);
+		assert.equal((await store.loadArchiveAll())[0]?.archived, "promoted");
+		assert.deepEqual(await collectDigest(store, NOW), []);
+
+		await undoReview(store, NOW);
+		assert.equal(readFileSync(join(dir, "AGENTS.md"), "utf8"), original);
+		assert.equal((await store.loadAll()).entries.length, 1);
+	});
+
+	it("creates a new docs file, and undo removes it", async () => {
+		const { store, sessions } = setup();
+		const dir = repo();
+		put(store, "use-pnpm", "Use pnpm.");
+		listSession(store, { session: "s1", file: writeSession(sessions, "s1", CHAT, { at: "2026-12-03T10:00:00.000Z" }), started: "2026-12-03T00:00:00Z" });
+		await runReview(store, reviewOpts(fakeAsk([reply({ promotions: [{ slug: "use-pnpm", target: "docs/tools.md", text: "# Tools\n\nThis repo uses pnpm." }] })])));
+		const items = await collectDigest(store, NOW);
+		const done = await applyDigest(store, items, new Set(items.map((i) => i.key)), { now: NOW, worktree: dir });
+		assert.deepEqual(done.outcomes.map((o) => o.result), ["applied"]);
+		assert.equal(readFileSync(join(dir, "docs/tools.md"), "utf8"), "# Tools\n\nThis repo uses pnpm.\n");
+		await undoReview(store, NOW);
+		assert.equal(existsSync(join(dir, "docs/tools.md")), false);
+	});
+
+	it("undo leaves a promoted file alone when the user changed it since, and says so", async () => {
+		const { store, sessions } = setup();
+		const dir = repo();
+		put(store, "use-pnpm", "Use pnpm.");
+		listSession(store, { session: "s1", file: writeSession(sessions, "s1", CHAT, { at: "2026-12-03T10:00:00.000Z" }), started: "2026-12-03T00:00:00Z" });
+		await runReview(store, reviewOpts(fakeAsk([reply({ promotions: [{ slug: "use-pnpm", target: "AGENTS.md" }] })])));
+		const items = await collectDigest(store, NOW);
+		await applyDigest(store, items, new Set(items.map((i) => i.key)), { now: NOW, worktree: dir });
+		const edited = `${readFileSync(join(dir, "AGENTS.md"), "utf8")}\nmy own line\n`;
+		writeFileSync(join(dir, "AGENTS.md"), edited);
+		const u = await undoReview(store, NOW);
+		assert.deepEqual(u.kept, [join(dir, "AGENTS.md")]);
+		assert.equal(readFileSync(join(dir, "AGENTS.md"), "utf8"), edited);
+		assert.equal((await store.loadAll()).entries.length, 1);
+	});
+
+	it("moves a project entry to global when the review proposes it, and refuses project-relative paths", async () => {
+		const { store, sessions } = setup();
+		put(store, "use-pnpm", "Use pnpm.");
+		put(store, "sql-style", "Lowercase SQL.", { paths: "paths:\n  - db/**\n" });
+		listSession(store, { session: "s1", file: writeSession(sessions, "s1", CHAT, { at: "2026-12-03T10:00:00.000Z" }), started: "2026-12-03T00:00:00Z" });
+		const r = await runReview(store, reviewOpts(fakeAsk([reply({ global: [{ slug: "use-pnpm" }, { slug: "sql-style" }] })])));
+		assert.deepEqual(r.changes.map((c) => c.kind), ["skipped", "held"]);
+		const items = await collectDigest(store, NOW);
+		await applyDigest(store, items, new Set(items.map((i) => i.key)), { now: NOW });
+		const all = (await store.loadAll()).entries;
+		assert.deepEqual(all.map((e) => `${e.scope}:${e.slug}`).sort(), ["global:use-pnpm", "project:sql-style"]);
+		assert.equal(all.find((e) => e.slug === "use-pnpm")?.handEdited, false);
+		await undoReview(store, NOW);
+		assert.deepEqual((await store.loadAll()).entries.map((e) => `${e.scope}:${e.slug}`).sort(), ["project:sql-style", "project:use-pnpm"]);
+	});
+
+	it("offers the global scope for an entry another project holds too, without a model call", async () => {
+		const { root, store } = setup();
+		put(store, "use-pnpm", "Always use pnpm, never npm.");
+		const other = new Store(root, "other");
+		put(other, "pnpm", "Always use pnpm and never npm.");
+		await writeMetaFile(other, "other", { root: "/Users/me/other-repo", aliases: [] });
+		const items = await collectDigest(store, NOW);
+		assert.equal(items.length, 1);
+		const { headline, lines } = digestItemLines(items[0] as DigestItem);
+		assert.match(headline, /move to global memory · project use-pnpm/);
+		assert.match(lines.join("\n"), /the same entry is in project other-repo/);
+		assert.match(lines.join("\n"), /found by comparing projects, no model call/);
+		// Not selected: snoozed, so it does not come back at once.
+		await applyDigest(store, items, new Set(), { now: NOW });
+		assert.deepEqual(await collectDigest(store, NOW), []);
 	});
 });
 

@@ -28,6 +28,8 @@ function changeTarget(c: HeldChange): string {
 			return `${c.drop.join(", ")} → ${c.keep}`;
 		case "contradiction":
 			return `${c.older} vs ${c.newer}`;
+		case "promote":
+			return `${c.slug} → ${c.target}`;
 		default:
 			return c.slug;
 	}
@@ -96,7 +98,7 @@ export function undoDisplay(result: UndoResult, store: Store): MemoryDisplay {
 		glyph: "◆",
 		tone: "accent",
 		headline: `memory review ${result.run} undone · ${result.restored.length} ${result.restored.length === 1 ? "file" : "files"} restored`,
-		notes: [...result.restored.map((p) => store.displayPath(p)), `${result.sessions} ${result.sessions === 1 ? "session" : "sessions"} back in the review queue`],
+		notes: [...result.restored.map((p) => store.displayPath(p)), ...result.kept.map((p) => `left as is: ${p} changed after the review wrote it; remove the promoted text by hand`), `${result.sessions} ${result.sessions === 1 ? "session" : "sessions"} back in the review queue`],
 		open: true,
 	};
 }
@@ -115,6 +117,8 @@ const CHANGE_LABEL: Record<HeldChange["kind"], string> = {
 	drift: "rewrite to match what you said",
 	trim: "archive to fit the prompt budget",
 	condition: "condition met, archive?",
+	promote: "promote into the repository",
+	global: "move to global memory",
 };
 
 /** What selecting an item does, for the dialog's hint. */
@@ -132,6 +136,8 @@ const CHANGE_MEANS: Record<HeldChange["kind"], string> = {
 	drift: "rewrite it",
 	trim: "archive it",
 	condition: "archive it",
+	promote: "write it to the file and archive the entry",
+	global: "move it to global",
 };
 
 /** What selecting an item does. */
@@ -186,8 +192,19 @@ function changeLines(item: DigestItem): { headline: string; lines: string[] } {
 			lines.push(`until: ${by.get(change.slug)?.condition ?? "?"}`);
 			lines.push(`you said "${oneLine(change.evidence.quote, 160)}" (session ${change.session.slice(0, 8)}, ${shortDate(change.evidence.at ?? change.at)})`);
 			break;
+		case "promote":
+			target = `${change.slug} → ${change.target}`;
+			show("entry", change.slug);
+			lines.push(`adds to ${change.target}${change.heading ? ` under "${change.heading}"` : " at the end"}: ${oneLine(change.text ?? by.get(change.slug)?.body ?? "", 200)}`);
+			lines.push("written as an uncommitted change for git diff; refused while the file has unstaged changes");
+			break;
+		case "global":
+			target = change.slug;
+			show("entry", change.slug);
+			if (change.found?.length) lines.push(`the same entry is in ${change.found.length === 1 ? "project" : "projects"} ${change.found.join(", ")}`);
+			break;
 	}
-	lines.push(`from the review of session ${change.session.slice(0, 8)}, ${shortDate(change.at)}${change.why ? `: ${oneLine(change.why, 160)}` : ""}`);
+	lines.push(change.session ? `from the review of session ${change.session.slice(0, 8)}, ${shortDate(change.at)}${change.why ? `: ${oneLine(change.why, 160)}` : ""}` : "found by comparing projects, no model call");
 	if (change.because) lines.push(`asks you: ${change.because}`);
 	return { headline: `${CHANGE_LABEL[change.kind]} · ${item.entry.scope} ${target}`, lines };
 }
@@ -241,7 +258,7 @@ export function digestListDisplay(items: DigestItem[]): MemoryDisplay {
 /** The summary after the user chose. */
 export function digestResultDisplay(result: ApplyDigestResult): MemoryDisplay {
 	if (!result.ok) return { glyph: "◇", tone: "warning", headline: "memory digest not applied", notes: [result.reason ?? ""], open: true };
-	const verbs: Record<string, string> = { applied: "applied", accepted: "activated", renewed: "renewed", kept: "kept", snoozed: `snoozed ${SNOOZE_DAYS} days`, dropped: "dropped", expires: "left to expire", skipped: "skipped" };
+	const verbs: Record<string, string> = { applied: "applied", accepted: "activated", renewed: "renewed", kept: "kept", snoozed: `snoozed ${SNOOZE_DAYS} days`, dropped: "dropped", expires: "left to expire", skipped: "skipped", waits: "still waiting" };
 	const notes = result.outcomes.map((o) => `${verbs[o.result]} · ${o.item.entry.scope} ${o.item.entry.slug}${o.note ? ` (${o.note})` : ""}`);
 	if (result.run) notes.push("/memory undo-review reverses these changes");
 	const counts = new Map<string, number>();

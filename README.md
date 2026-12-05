@@ -8,8 +8,9 @@ Phases 1 to 4 of the design plan are built: the store, the snapshot, the `rememb
 citation-driven renewal, path-scoped delivery through tool results, search over past session
 transcripts, and the review queue's bookkeeping. Of phase 5, the review engine is built: it saves
 missed entries, renews relied-on ones, merges duplicates, resolves contradictions, rewrites
-drift, trims over-budget scopes, and finds met conditions, with undo. So is the digest, which
-holds whatever needs you. Promotions and skills are not built yet.
+drift, trims over-budget scopes, finds met conditions, and proposes promotions to the
+repository or to global memory, with undo. So is the digest, which holds whatever needs you.
+Private skills are not built yet.
 
 ## Install
 
@@ -85,8 +86,10 @@ Run `npm install` in this directory first.
   archiving an entry whose `until` condition a typed message says is met (with that quote as
   evidence). These apply automatically unless they would drop or rewrite an entry you wrote or
   edited by hand, or `autoApply` is off; then they wait in the digest. Met conditions always wait.
-  Removed entries go to the archive (`merged`, `superseded`, `trimmed`, `met`) and `restore` brings
-  them back. The session then goes into `reviews.json`, its
+  It can also propose promoting a project entry: into `AGENTS.md` or a markdown file under
+  `docs/` when you said it belongs in the repository's instructions, or to global memory when you
+  said it applies everywhere. Promotions always wait in the digest. Removed entries go to the
+  archive (`merged`, `superseded`, `trimmed`, `met`, `promoted`) and `restore` brings them back. The session then goes into `reviews.json`, its
   flags are cleared, and the counters drop. Every changed file is backed up first under
   `archive/reviews/<project>/<run>/` with a journal, so `/memory undo-review` puts back each run,
   newest first, and a crashed run is finished from its journal at the next review. In print,
@@ -99,6 +102,14 @@ Run `npm install` in this directory first.
   changed-evidence, and change items wait 60 days (`digest.json`), unselected
   held renewals are dropped, and expiring entries simply expire. The changes go through a review
   journal, so `/memory undo-review` reverses them. Outside the TUI the digest is a list only.
+- **Promotions.** An accepted promotion to the repository adds the text to the target file in
+  the session's worktree, under the heading the model named if the file has it, else at the end,
+  as an uncommitted change for `git diff`. The entry is archived as `promoted`. It is refused, and
+  keeps waiting, while the file has unstaged changes or is untracked. Undo removes the text,
+  unless the file changed after the promotion; then undo leaves it and says so. Moving to global
+  keeps the entry as it is; entries with project-relative `paths` cannot move. The digest also
+  offers global scope, without a model call, for a project entry another project holds too (the
+  same text, or word sets at least half alike).
 - **Moved repositories.** `meta.json` records the root commit. When a new project ID has no
   memory and an old one with the same root commit points at a path that no longer exists, the
   footer says `relink?` and `/memory relink <old-path>` moves the memory over.

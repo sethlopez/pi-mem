@@ -22,6 +22,7 @@ import { citedSlugs, forget, logCitations, type MemoryDisplay, maintain, type Op
 import { flag, record } from "./records.ts";
 import { defaultSessionDir, listTranscripts, type TranscriptSource } from "./transcripts.ts";
 import { projectRoot, rootCommit } from "./project.ts";
+import { worktreeOf } from "./promote.ts";
 import { type BranchEntry, INPUT_MARKER, type InputMarker, markerHash } from "./quote.ts";
 import { confirmDisplay } from "./confirm.ts";
 import { appendJsonLine } from "./fsutil.ts";
@@ -690,10 +691,13 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			if (ctx.mode !== "tui" || !ctx.hasUI) return digestListDisplay(items);
 			const choices = items.map((item) => ({ key: item.key, ...digestItemLines(item), means: selectMeans(item) }));
 			const notes = [`select to accept or renew · unselected items wait ${SNOOZE_DAYS} days · unselected renewals are dropped · entries ending soon simply expire`];
+			const worktree = await worktreeOf(ctx.cwd);
+			if (items.some((i) => i.change?.change.kind === "promote")) notes.push(worktree ? `promotions are written to ${worktree} as uncommitted changes` : "promotions need a git worktree; this session is not in one, so they keep waiting");
 			const selected = await selectMany(ctx, `memory digest · ${items.length} ${items.length === 1 ? "item" : "items"}`, notes, choices);
 			if (!selected) return { glyph: "○", tone: "dim", headline: "memory digest cancelled · nothing changed", open: true };
 			const result = await applyDigest(store, items, selected, {
 				now: now(),
+				...(worktree ? { worktree } : {}),
 				askUntil: (entry) => ctx.ui.input(`New end for ${entry.slug}`, "3d, friday, 2026-12-18, or permanent"),
 			});
 			return digestResultDisplay(result);

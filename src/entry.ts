@@ -18,8 +18,8 @@ export const KINDS = ["instruction", "preference", "fact", "lesson"] as const;
 export type Kind = (typeof KINDS)[number];
 export type Scope = "global" | "project";
 export type Status = "active" | "pending";
-/** Why an entry left the store: forgotten, expired, or a review change (merged into another, superseded by a newer one, trimmed to fit, its condition met). */
-export const ARCHIVE_REASONS = ["forgot", "expired", "merged", "superseded", "trimmed", "met"] as const;
+/** Why an entry left the store: forgotten, expired, or a review change (merged into another, superseded by a newer one, trimmed to fit, its condition met, promoted into a repository file). */
+export const ARCHIVE_REASONS = ["forgot", "expired", "merged", "superseded", "trimmed", "met", "promoted"] as const;
 export type ArchiveReason = (typeof ARCHIVE_REASONS)[number];
 
 export interface Evidence {
@@ -271,6 +271,7 @@ export function updateEntryText(text: string, changes: Partial<Record<(typeof FI
 		}
 		map.set(key, fieldNode(doc, key, value));
 	}
-	const outBody = newBody !== undefined ? `\n${newBody.trim()}\n` : body.startsWith("\n") ? body : `\n${body}`;
+	let outBody = body.startsWith("\n") ? body : `\n${body}`;
+	if (newBody !== undefined) outBody = `\n${newBody.trim()}\n`;
 	return `---\n${doc.toString({ lineWidth: 0 })}---\n${outBody}`;
 }
