@@ -2,8 +2,8 @@
 
 Status as of 2026-12-05. Phases 1 to 4 are built and committed. Phase 5 is split into 5a to 5d;
 5a and 5b are built and committed (`c94e80b`) and pass their tests, but neither has been run in a
-real TUI session or against a real model. **Next: a real `/memory review` to check the prompt,
-then 5c** (see "Remaining phases"). This file covers the state of the work, what was learned about pi, the
+real TUI session or against a real model. The user tests them in normal use over time (decision
+10). **Next: 5c** (see "Remaining phases"). This file covers the state of the work, what was learned about pi, the
 decisions made with the user, and the remaining phases.
 
 - Design: `docs/design-plan.md`, a copy of the user's plan. It is the source of truth except
@@ -66,6 +66,10 @@ decisions made with the user, and the remaining phases.
    BM25 and keeps the best, instead of the first 50. Build the persisted index only when the
    2-second limit is hit in real use. Measured 2026-12-05 on the user's largest project group
    (`cad`, 14 files, ~60 MB): 160 to 180 ms without tool output, 280 to 370 ms with it.
+10. **5a and 5b are tested in real use, not in a dedicated check** (decided 2026-12-05). The
+    user runs `/memory review` when the reminder fires, with default settings. 5c does not wait
+    for it. When the user reports what a review saved, held, or skipped, tune `REVIEW_SYSTEM` in
+    `src/review.ts` from that.
 
 ## Pi facts verified on 1.8.0
 
@@ -387,11 +391,11 @@ part is usable on its own. **5a and 5b are done** (built together, commit `c94e8
 phase 5 exit check is split: "finds a missed entry" and "undo restores every file" belong to 5b
 (passing in tests); "every digest item shows its evidence" belongs to 5c.
 
-**Before 5c, check 5b for real.** In a TUI session in a project with several sessions of 3+
-user messages since phase 4, run `/memory review`. Look at what it saves, holds, and skips, and
-whether quotes fail verification (the model must copy the user's words exactly). Tune
-`REVIEW_SYSTEM` in `src/review.ts` from what it gets wrong. `/memory undo-review` reverses the run.
-For a cautious first try, set `memory.review.autoApply: false` so entries land as pending.
+**5b in real use** (decision 10: no dedicated check). When the user reports on a review, look
+at what it saved, held, and skipped, and whether quotes failed verification (the model must copy
+the user's words exactly). Tune `REVIEW_SYSTEM` in `src/review.ts` from what it gets wrong.
+`/memory undo-review` reverses a run. `memory.review.autoApply: false` makes new entries land as
+pending, if the user wants a more cautious setting.
 
 - **5a. Reminder, settings, eligibility, relink.** No model calls. The `review.*` and
   reminder settings; the reminder notification when a threshold is crossed (5 sessions,
