@@ -461,3 +461,18 @@ session: it works from a slash command, returns `usage`, and adds nothing to the
   `initTheme("dark")`, and render it.
 - **Pilot:** start the omlx server, then `pilot/run.sh [--model <pattern>] [scenario...]`. Logs
   are in `pilot/out/<timestamp>/`, which git ignores. A full run takes about 2 minutes on Qwen.
+
+## Reminder for the user
+
+**Switch the memory settings back to the defaults** once the review is trusted, and before
+calling phase 5 done. The test settings from decision 10 change how the review behaves, so
+5c and 5d should not be judged on them alone. In pi's global settings (a symlink into the
+dotfiles repo; edit and commit it there):
+
+- Remove `memory.review.autoApply: false`. The default, `true`, applies new entries and
+  renewals automatically; `/memory undo-review` still reverses a run.
+- Remove `memory.reminder.sessions: 2`. The default is 5 sessions.
+- Keep or remove `memory.review.model`. Without it, the review uses the session's current model.
+
+Whoever continues: raise this with the user at the start of each session until it is done, then
+delete this section.
