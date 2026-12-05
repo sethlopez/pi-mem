@@ -28,7 +28,7 @@ import { appendJsonLine } from "./fsutil.ts";
 import { renderDisplay } from "./render.ts";
 import { type Counters, DEFAULT_ROOT, EMPTY_COUNTERS, projectIdFor, type SessionLine, Store, writeMeta } from "./store.ts";
 import { type AskModel, COUNTED_ENTRY_TYPE, runReview, undoReview } from "./review.ts";
-import { digestItemLines, digestListDisplay, digestResultDisplay, reviewDisplay, SELECT_MEANS, undoDisplay } from "./digest.ts";
+import { digestItemLines, digestListDisplay, digestResultDisplay, reviewDisplay, selectMeans, undoDisplay } from "./digest.ts";
 import { applyDigest, collectDigest, SNOOZE_DAYS } from "./digestitems.ts";
 import { selectMany } from "./select.ts";
 import { relink, relinkCandidate } from "./relink.ts";
@@ -657,6 +657,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 				current: ctx.sessionManager.getSessionId(),
 				minMessages: settings.review.minMessages,
 				tokenBudget: settings.review.tokenBudget,
+				budgetBytes: settings.scopeBudgetBytes,
 				contextWindow: model.contextWindow,
 				contextFiles: (cwd) => {
 					const dir = cwd ?? ctx.cwd;
@@ -687,7 +688,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			const items = await collectDigest(store, now());
 			if (items.length === 0) return quiet ? undefined : digestListDisplay(items);
 			if (ctx.mode !== "tui" || !ctx.hasUI) return digestListDisplay(items);
-			const choices = items.map((item) => ({ key: item.key, ...digestItemLines(item), means: SELECT_MEANS[item.kind] }));
+			const choices = items.map((item) => ({ key: item.key, ...digestItemLines(item), means: selectMeans(item) }));
 			const notes = [`select to accept or renew · unselected items wait ${SNOOZE_DAYS} days · unselected renewals are dropped · entries ending soon simply expire`];
 			const selected = await selectMany(ctx, `memory digest · ${items.length} ${items.length === 1 ? "item" : "items"}`, notes, choices);
 			if (!selected) return { glyph: "○", tone: "dim", headline: "memory digest cancelled · nothing changed", open: true };

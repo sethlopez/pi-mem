@@ -691,6 +691,36 @@ describe("review", () => {
 		}
 	});
 
+	it("a merge that would drop a hand-written entry waits in the digest with both entries' evidence", async () => {
+		const h = await createHarness();
+		try {
+			await fiveSessions(h);
+			const proj = await projectDir(h);
+			// Not a close match of the saved rule's words, so the review saves the rule and proposes the merge.
+			seed(proj, "formatter", "Format code prior to pushing changes.");
+			const merge = (request: { messages: Array<{ role: string; content?: unknown }> }) => {
+				const text = reviewer(request);
+				if (!text.includes("Format before commit")) return text;
+				const out = JSON.parse(text);
+				return JSON.stringify({ ...out, merges: [{ keep: "format-before-commit", drop: ["formatter"], why: "same rule" }] });
+			};
+			// The third session's review saves the rule and proposes folding the hand-written entry into it.
+			// The merge is checked against entries as they are after the save, so it is held.
+			h.respond(...Array.from({ length: 5 }, () => merge));
+			h.customKeys.push(["\u001b"]);
+			await h.runtime.session.prompt("/memory review");
+			const dialog = (h.confirms.at(-1)?.message ?? "").replace(/\n {7}(?=\S)/g, " ");
+			assert.match(dialog, /merge · project formatter → format-before-commit/);
+			assert.match(dialog, new RegExp(`keep format-before-commit: Run the formatter before every commit\\.\\s+you said "${RULE}" \\(session [0-9a-f]{8}`));
+			assert.match(dialog, /fold in formatter: Format code prior to pushing changes\.\s+written by hand, no evidence/);
+			assert.match(dialog, /asks you: formatter was written or edited by hand/);
+			// Escape changed nothing.
+			assert.ok(existsSync(join(proj, "entries", "formatter.md")));
+		} finally {
+			await h.dispose();
+		}
+	});
+
 	it("only proposes in print mode", async () => {
 		const h = await createHarness();
 		try {

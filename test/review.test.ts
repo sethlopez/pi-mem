@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { digestItemLines } from "../src/digest.ts";
-import { applyDigest, collectDigest } from "../src/digestitems.ts";
+import { applyDigest, collectDigest, type DigestItem } from "../src/digestitems.ts";
+import { restore } from "../src/ops.ts";
 import { sha256 } from "../src/entry.ts";
 import { markerHash } from "../src/quote.ts";
 import { relink, relinkCandidate } from "../src/relink.ts";
@@ -450,7 +451,7 @@ describe("digest", () => {
 		mkdirSync(store.entriesDir("project"), { recursive: true });
 		writeFileSync(store.entryPath("project", "fixed"), "---\nslug: fixed\ncreated: 2026-11-30T00:00:00Z\nexpires: 2026-12-06T00:00:00Z\nrenewable: false\nlastRenewed: 2026-11-30T00:00:00Z\n---\n\nFixed.\n");
 		writeFileSync(store.entryPath("project", "use-pnpm"), "---\nslug: use-pnpm\nexpires: 2026-12-30T00:00:00Z\nrenewable: true\nrenewals: 0\nlastRenewed: 2026-11-20T00:00:00Z\n---\n\nUse pnpm.\n");
-		writeFileSync(store.digestPath(), store.digestText({ held: [{ slug: "use-pnpm", session: "s9", at: "2026-12-03T10:00:00Z" }], snoozed: {}, kept: [] }));
+		writeFileSync(store.digestPath(), store.digestText({ held: [{ slug: "use-pnpm", session: "s9", at: "2026-12-03T10:00:00Z" }], changes: [], snoozed: {}, kept: [] }));
 		const items = await collectDigest(store, NOW);
 		assert.deepEqual(items.map((i) => i.kind).sort(), ["expiring", "renewal"]);
 		const fixed = items.find((i) => i.kind === "expiring") as (typeof items)[number];
@@ -461,6 +462,176 @@ describe("digest", () => {
 		assert.equal(new Date(fixedEntry?.expires ?? "").toDateString(), new Date(2026, 11, 31).toDateString());
 		assert.equal(fixedEntry?.renewable, false);
 		assert.deepEqual((await store.readDigest()).held, []);
+	});
+});
+
+describe("review changes", () => {
+	/**
+	 * An entry code wrote (bodyHash matches) with one quote, or one written by hand (no frontmatter
+	 * bookkeeping) when `hand` is set.
+	 */
+	function put(store: Store, slug: string, body: string, opts: { quote?: string; at?: string; session?: string; hand?: boolean; extra?: string } = {}) {
+		mkdirSync(store.entriesDir("project"), { recursive: true });
+		if (opts.hand) {
+			writeFileSync(store.entryPath("project", slug), `${opts.extra ? `---\n${opts.extra}---\n\n` : ""}${body}\n`);
+			return;
+		}
+		const quote = opts.quote ?? body;
+		const ev = `evidence:\n  - via: remember\n    session: ${opts.session ?? "s0"}\n    message: m-${slug}\n    at: ${opts.at ?? "2026-11-20T10:00:00Z"}\n    quote: "${quote}"\n    messageHash: sha256:x\n`;
+		writeFileSync(
+			store.entryPath("project", slug),
+			`---\nslug: ${slug}\ntitle: ${slug}\nstatus: active\ncreated: ${opts.at ?? "2026-11-20T10:00:00Z"}\nexpires: 2026-12-20T00:00:00Z\nrenewable: true\nrenewals: 1\nlastRenewed: 2026-11-20T10:00:00Z\n${opts.extra ?? ""}bodyHash: ${sha256(body)}\n${ev}---\n\n${body}\n`,
+		);
+	}
+
+	function oneSession(store: Store, sessions: string, items: Item[] = CHAT) {
+		listSession(store, { session: "s1", file: writeSession(sessions, "s1", items, { at: "2026-12-03T10:00:00.000Z" }), started: "2026-12-03T00:00:00Z" });
+	}
+
+	const reply = (o: Record<string, unknown>) => JSON.stringify(o);
+
+	it("parses the new proposal kinds and an empty object", () => {
+		const p = parseProposals(reply({ merges: [{ keep: "A", drop: ["b", "a"] }, { keep: "x" }], contradictions: [{ a: "p", b: "q" }, { a: "p", b: "p" }], drift: [{ slug: "d", text: "T" }], trims: [{ slug: "t" }], conditions: [{ slug: "c", quote: "done" }, { slug: "c" }] }));
+		assert.deepEqual(p.merges, [{ keep: "a", drop: ["b"] }]);
+		assert.deepEqual(p.contradictions, [{ a: "p", b: "q" }]);
+		assert.equal(p.drift?.length, 1);
+		assert.equal(p.trims?.length, 1);
+		assert.equal(p.conditions?.length, 1);
+		assert.deepEqual(parseProposals("{}"), { entries: [], renewals: [] });
+	});
+
+	it("merges code-written duplicates automatically, keeps all evidence, and undo restores both", async () => {
+		const { store, sessions } = setup();
+		put(store, "use-pnpm", "Use pnpm.", { quote: "use pnpm", at: "2026-11-20T10:00:00Z" });
+		put(store, "pnpm-only", "Only pnpm, never npm.", { quote: "only pnpm", at: "2026-11-25T10:00:00Z", session: "s7" });
+		oneSession(store, sessions);
+		const before = readFileSync(store.entryPath("project", "use-pnpm"), "utf8");
+		const r = await runReview(store, reviewOpts(fakeAsk([reply({ merges: [{ keep: "use-pnpm", drop: ["pnpm-only"], text: "Use pnpm, never npm.", why: "same rule" }] })])));
+		assert.deepEqual(r.changes.map((c) => c.kind), ["changed"]);
+		const kept = (await store.loadAll()).entries;
+		assert.deepEqual(kept.map((e) => e.slug), ["use-pnpm"]);
+		assert.equal(kept[0]?.body, "Use pnpm, never npm.");
+		assert.equal(kept[0]?.handEdited, false);
+		assert.deepEqual(kept[0]?.evidence.map((e) => e.quote), ["use pnpm", "only pnpm"]);
+		const archived = await store.loadArchiveAll();
+		assert.equal(archived[0]?.archived, "merged");
+
+		await undoReview(store, NOW);
+		assert.equal(readFileSync(store.entryPath("project", "use-pnpm"), "utf8"), before);
+		assert.ok(existsSync(store.entryPath("project", "pnpm-only")));
+		assert.deepEqual(await store.loadArchiveAll(), []);
+	});
+
+	it("resolves a contradiction for the entry the user said last", async () => {
+		const { store, sessions } = setup();
+		put(store, "tabs", "Indent with tabs.", { at: "2026-11-28T10:00:00Z" });
+		put(store, "spaces", "Indent with two spaces.", { at: "2026-11-21T10:00:00Z" });
+		oneSession(store, sessions);
+		await runReview(store, reviewOpts(fakeAsk([reply({ contradictions: [{ a: "tabs", b: "spaces" }] })])));
+		assert.deepEqual((await store.loadAll()).entries.map((e) => e.slug), ["tabs"]);
+		assert.equal((await store.loadArchiveAll())[0]?.archived, "superseded");
+		// An archived entry comes back with restore, as it was.
+		const back = await restore(store, undefined, { slug: "spaces" }, NOW);
+		assert.equal(back.ok, true);
+		assert.match(readFileSync(store.entryPath("project", "spaces"), "utf8"), /expires: 2026-12-20T00:00:00Z/);
+	});
+
+	it("rewrites drift in a code-written entry, and holds changes to hand-written ones for the digest", async () => {
+		const { store, sessions } = setup();
+		put(store, "tests", "Always run every test suite, including integration, before any commit.", { quote: "run the unit tests before committing" });
+		put(store, "mine", "Never use npm.", { hand: true });
+		put(store, "npm-never", "Do not use npm.", { quote: "do not use npm" });
+		oneSession(store, sessions);
+		const r = await runReview(
+			store,
+			reviewOpts(fakeAsk([reply({ drift: [{ slug: "tests", text: "Run the unit tests before committing." }, { slug: "mine", text: "x" }], merges: [{ keep: "npm-never", drop: ["mine"] }] })])),
+		);
+		assert.deepEqual(r.changes.map((c) => `${c.kind}:${c.slug}`), ["skipped:mine", "held:npm-never", "changed:tests"]);
+		assert.match(r.changes[0]?.reason ?? "", /no quotes/);
+		assert.match(r.changes[1]?.reason ?? "", /mine was written or edited by hand/);
+		assert.equal((await store.loadAll()).entries.find((e) => e.slug === "tests")?.body, "Run the unit tests before committing.");
+		assert.ok(existsSync(store.entryPath("project", "mine")));
+		assert.equal((await store.readDigest()).changes.length, 1);
+	});
+
+	it("trims only a scope over its budget", async () => {
+		const { store, sessions } = setup();
+		for (const n of [1, 2, 3]) put(store, `rule-${n}`, `Rule number ${n}: ${"x".repeat(150)}`);
+		oneSession(store, sessions);
+		const roomy = await runReview(store, reviewOpts(fakeAsk([reply({ trims: [{ slug: "rule-1" }] })])));
+		assert.match(roomy.changes[0]?.reason ?? "", /fits its prompt budget/);
+		assert.equal((await store.loadAll()).entries.length, 3);
+
+		const other = setup();
+		for (const n of [1, 2, 3]) put(other.store, `rule-${n}`, `Rule number ${n}: ${"x".repeat(150)}`);
+		oneSession(other.store, other.sessions);
+		const ask = fakeAsk([reply({ trims: [{ slug: "rule-1", why: "stale" }] })]);
+		await runReview(other.store, reviewOpts(ask, { budgetBytes: 400 }));
+		assert.match(ask.prompts[0] ?? "", /over the prompt budget/);
+		assert.deepEqual((await other.store.loadAll()).entries.map((e) => e.slug), ["rule-2", "rule-3"]);
+		assert.equal((await other.store.loadArchiveAll())[0]?.archived, "trimmed");
+	});
+
+	it("a met condition needs a verified quote and always waits for the user", async () => {
+		const { store, sessions } = setup();
+		put(store, "skip-integration", "Skip the integration tests.", { extra: "condition: the fixture is fixed\n" });
+		oneSession(store, sessions, [...CHAT, ["u4", "user", "the fixture is fixed now, integration tests are back"]]);
+		const r = await runReview(
+			store,
+			reviewOpts(fakeAsk([reply({ conditions: [{ slug: "skip-integration", quote: "the fixture is fixed now" }, { slug: "skip-integration", quote: "made up" }, { slug: "use-pnpm", quote: "x" }] })])),
+		);
+		assert.deepEqual(r.changes.map((c) => c.kind).sort(), ["held", "skipped", "skipped"]);
+		const items = await collectDigest(store, NOW);
+		assert.equal(items.length, 1);
+		const { lines } = digestItemLines(items[0] as DigestItem);
+		assert.match(lines.join("\n"), /you said "the fixture is fixed now"/);
+		await applyDigest(store, items, new Set([items[0]?.key as string]), { now: NOW });
+		assert.deepEqual((await store.loadAll()).entries, []);
+		const archived = (await store.loadArchiveAll())[0];
+		assert.equal(archived?.archived, "met");
+		assert.equal(archived?.evidence.at(-1)?.quote, "the fixture is fixed now");
+	});
+
+	it("without autoApply every change waits in the digest, which shows each entry's evidence and applies it", async () => {
+		const { store, sessions } = setup();
+		put(store, "use-pnpm", "Use pnpm.", { quote: "use pnpm" });
+		put(store, "pnpm-only", "Only pnpm.", { quote: "only pnpm", session: "s7" });
+		oneSession(store, sessions);
+		const r = await runReview(store, reviewOpts(fakeAsk([reply({ merges: [{ keep: "use-pnpm", drop: ["pnpm-only"] }] })]), { mode: "propose-pending" }));
+		assert.deepEqual(r.changes.map((c) => c.kind), ["held"]);
+		assert.equal((await store.loadAll()).entries.length, 2);
+		const items = await collectDigest(store, NOW);
+		const { headline, lines } = digestItemLines(items[0] as DigestItem);
+		assert.match(headline, /merge · project pnpm-only → use-pnpm/);
+		const text = lines.join("\n");
+		assert.match(text, /keep use-pnpm: Use pnpm\.\n  you said "use pnpm" \(session s0/);
+		assert.match(text, /fold in pnpm-only: Only pnpm\.\n  you said "only pnpm" \(session s7/);
+		assert.match(text, /asks you: review changes are not applied automatically/);
+		// Snoozed when not selected; applied when selected.
+		await applyDigest(store, items, new Set(), { now: NOW });
+		assert.deepEqual(await collectDigest(store, NOW), []);
+		const later = new Date(NOW.getTime() + 61 * 86_400_000);
+		const again = await collectDigest(store, later);
+		const done = await applyDigest(store, again, new Set(again.filter((i) => i.kind === "change").map((i) => i.key)), { now: later });
+		assert.deepEqual(done.outcomes.filter((o) => o.item.kind === "change").map((o) => o.result), ["applied"]);
+		assert.deepEqual((await store.loadAll()).entries.map((e) => e.slug), ["use-pnpm"]);
+		assert.deepEqual((await store.readDigest()).changes, []);
+	});
+
+	it("drops a held change whose entry changed, and lists changes without applying them in a dry run", async () => {
+		const { store, sessions } = setup();
+		put(store, "tests", "Run all tests always.", { quote: "run the unit tests" });
+		oneSession(store, sessions);
+		const dry = await runReview(store, reviewOpts(fakeAsk([reply({ drift: [{ slug: "tests", text: "Run the unit tests." }] })]), { mode: "dry-run" }));
+		assert.deepEqual(dry.changes.map((c) => c.kind), ["proposed"]);
+		assert.equal((await store.loadAll()).entries[0]?.body, "Run all tests always.");
+
+		await runReview(store, reviewOpts(fakeAsk([reply({ drift: [{ slug: "tests", text: "Run the unit tests." }] })]), { mode: "propose-pending" }));
+		assert.equal((await collectDigest(store, NOW)).length, 1);
+		writeFileSync(store.entryPath("project", "tests"), readFileSync(store.entryPath("project", "tests"), "utf8").replace("Run all tests always.", "Run the tests."));
+		assert.deepEqual(await collectDigest(store, NOW), []);
+		await applyDigest(store, [], new Set(), { now: NOW });
+		assert.deepEqual((await store.readDigest()).changes, []);
 	});
 });
 

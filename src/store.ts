@@ -3,7 +3,7 @@
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { type Entry, ENTRY_FORMAT, isValidSlug, type ParseError, parseEntry, type Scope, slugify } from "./entry.ts";
+import { type Entry, ENTRY_FORMAT, type Evidence, isValidSlug, type ParseError, parseEntry, type Scope, slugify } from "./entry.ts";
 import { atomicWrite, listFiles, type Lock, readJsonLines, readText, tryLock } from "./fsutil.ts";
 import { disambiguate, encodeRoot } from "./project.ts";
 import { parseIso } from "./time.ts";
@@ -85,9 +85,46 @@ export interface HeldRenewal {
 	why?: string;
 }
 
+/** Where a held change came from: the reviewed session, its date, and the model's reason. */
+interface ChangeSource {
+	session: string;
+	at: string;
+	why?: string;
+	/** Why it waits for the user instead of being applied. */
+	because?: string;
+}
+
+/**
+ * A change the review proposed that needs the user: it touches an entry written or edited by hand,
+ * review changes are not applied automatically, or it is a met condition. Waits in the digest.
+ */
+export type HeldChange =
+	| (ChangeSource & { kind: "merge"; keep: string; drop: string[]; text?: string })
+	| (ChangeSource & { kind: "contradiction"; older: string; newer: string })
+	/** `from` is the hash of the body the rewrite was proposed for; a changed body makes it stale. */
+	| (ChangeSource & { kind: "drift"; slug: string; from: string; text: string })
+	| (ChangeSource & { kind: "trim"; slug: string })
+	/** `evidence`: the user's words that say the condition was met, verified at review time. */
+	| (ChangeSource & { kind: "condition"; slug: string; evidence: Evidence });
+
+/** A held change's identity, for snoozes and deduplication. */
+export function heldChangeKey(c: HeldChange): string {
+	switch (c.kind) {
+		case "merge":
+			return `merge:${c.keep}:${[...c.drop].sort().join(",")}`;
+		case "contradiction":
+			return `contradiction:${c.older}:${c.newer}`;
+		case "drift":
+			return `drift:${c.slug}:${c.from}`;
+		default:
+			return `${c.kind}:${c.slug}`;
+	}
+}
+
 /** A project's `digest.json`: what waits for the user besides pending entries. Written under the review lock. */
 export interface DigestState {
 	held: HeldRenewal[];
+	changes: HeldChange[];
 	/** Item key to the time its snooze ends. */
 	snoozed: Record<string, string>;
 	/** Evidence mismatches the user kept: item keys that are never raised again. */
@@ -385,7 +422,7 @@ export class Store {
 	}
 
 	async readDigest(): Promise<DigestState> {
-		const empty: DigestState = { held: [], snoozed: {}, kept: [] };
+		const empty: DigestState = { held: [], changes: [], snoozed: {}, kept: [] };
 		if (!this.projectId) return empty;
 		const text = await readText(this.digestPath());
 		if (text === undefined) return empty;
@@ -395,7 +432,9 @@ export class Store {
 			const snoozed: Record<string, string> = {};
 			for (const [key, until] of Object.entries(raw.snoozed ?? {})) if (typeof until === "string") snoozed[key] = until;
 			const kept = Array.isArray(raw.kept) ? raw.kept.filter((k): k is string => typeof k === "string") : [];
-			return { held, snoozed, kept };
+			const kinds = new Set(["merge", "contradiction", "drift", "trim", "condition"]);
+			const changes = Array.isArray(raw.changes) ? raw.changes.filter((c) => c && kinds.has(c.kind) && typeof c.session === "string" && typeof c.at === "string") : [];
+			return { held, changes, snoozed, kept };
 		} catch {
 			// Unreadable: snoozed items come back, which is safe.
 			return empty;

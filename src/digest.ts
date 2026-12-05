@@ -4,6 +4,8 @@
  */
 
 import type { ApplyDigestResult, DigestItem } from "./digestitems.ts";
+import type { Entry } from "./entry.ts";
+import type { HeldChange } from "./store.ts";
 import { evidenceSummary, SNOOZE_DAYS } from "./digestitems.ts";
 import type { MemoryDisplay } from "./ops.ts";
 import type { AppliedChange, ReviewResult, UndoResult } from "./review.ts";
@@ -20,7 +22,18 @@ function oneLine(text: string, max = 140): string {
 	return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
-function changeLines(c: AppliedChange, store: Store, started: string | undefined): string[] {
+function changeTarget(c: HeldChange): string {
+	switch (c.kind) {
+		case "merge":
+			return `${c.drop.join(", ")} → ${c.keep}`;
+		case "contradiction":
+			return `${c.older} vs ${c.newer}`;
+		default:
+			return c.slug;
+	}
+}
+
+function appliedLines(c: AppliedChange, store: Store, started: string | undefined): string[] {
 	const where = c.path ? store.displayPath(c.path) : c.slug ? `${c.scope} ${c.slug}` : "";
 	const from = `session ${c.session.slice(0, 8)}, ${shortDate(started)}`;
 	switch (c.kind) {
@@ -30,6 +43,12 @@ function changeLines(c: AppliedChange, store: Store, started: string | undefined
 			return [`? held for you ${where}`, `    ${oneLine(c.body ?? "")}`, `    you said: "${oneLine(c.quote ?? "", 200)}" (${from})`, `    held: ${c.reason ?? "needs your confirmation"}`];
 		case "renewal":
 			return [`↻ renewed ${where}`, `    relied on in ${from}${c.reason ? `: ${oneLine(c.reason)}` : ""}`];
+		case "changed":
+			return [`~ ${c.change ? CHANGE_LABEL[c.change.kind] : "changed"}: ${oneLine(c.reason ?? "")}`, ...(c.change?.why ? [`    ${oneLine(c.change.why, 200)} (${from})`] : [`    (${from})`])];
+		case "held":
+			return [`? in the digest: ${c.change ? `${CHANGE_LABEL[c.change.kind]} ${c.change ? changeTarget(c.change) : ""}` : c.slug}`, `    ${oneLine(c.reason ?? "")} (${from})`];
+		case "proposed":
+			return [`~ would ${c.change ? `${CHANGE_LABEL[c.change.kind]} ${changeTarget(c.change)}` : c.slug}${c.reason ? `, asking you: ${oneLine(c.reason)}` : ""}`, `    ${oneLine(c.change?.why ?? "", 200)} (${from})`];
 		default:
 			return [`· skipped "${oneLine(c.body ?? "", 80)}"`, `    ${oneLine(c.reason ?? "", 200)}`];
 	}
@@ -41,7 +60,7 @@ export function reviewDisplay(result: ReviewResult, store: Store, model: string,
 	const notes: string[] = [];
 	if (result.recovered) notes.push(`finished the interrupted run ${result.recovered.run}${result.recovered.session ? ` (session ${result.recovered.session.slice(0, 8)})` : ""}`);
 	const reviewed = result.sessions.filter((s) => !s.error && !s.skipped);
-	for (const c of result.changes) notes.push(...changeLines(c, store, started.get(c.session)));
+	for (const c of result.changes) notes.push(...appliedLines(c, store, started.get(c.session)));
 	for (const s of result.sessions) {
 		if (s.error) notes.push(`! session ${s.session.slice(0, 8)} (${shortDate(s.started)}) failed: ${oneLine(s.error, 200)}; the next run tries again`);
 	}
@@ -58,11 +77,15 @@ export function reviewDisplay(result: ReviewResult, store: Store, model: string,
 	const saved = result.changes.filter((c) => c.kind === "entry").length;
 	const held = result.changes.filter((c) => c.kind === "pending").length;
 	const renewed = result.changes.filter((c) => c.kind === "renewal").length;
+	const changed = result.changes.filter((c) => c.kind === "changed").length;
+	const toDigest = result.changes.filter((c) => c.kind === "held").length;
 	const counts = [`${reviewed.length} ${reviewed.length === 1 ? "session" : "sessions"}`];
 	if (saved) counts.push(`${saved} saved`);
 	if (held) counts.push(`${held} held for you`);
 	if (renewed) counts.push(`${renewed} renewed`);
-	if (!saved && !held && !renewed) counts.push("no changes");
+	if (changed) counts.push(`${changed} changed`);
+	if (toDigest) counts.push(`${toDigest} in the digest`);
+	if (!saved && !held && !renewed && !changed && !toDigest) counts.push("no changes");
 	const tone = held > 0 || result.stoppedBy === "model" || result.sessions.some((s) => s.error) ? "warning" : "accent";
 	return { glyph: "◆", tone, headline: `memory review · ${counts.join(", ")}`, notes, open: true };
 }
@@ -83,18 +106,95 @@ const KIND_LABEL: Record<DigestItem["kind"], string> = {
 	mismatch: "source message changed",
 	renewal: "renew?",
 	expiring: "ends soon",
+	change: "review change",
+};
+
+const CHANGE_LABEL: Record<HeldChange["kind"], string> = {
+	merge: "merge",
+	contradiction: "contradiction",
+	drift: "rewrite to match what you said",
+	trim: "archive to fit the prompt budget",
+	condition: "condition met, archive?",
 };
 
 /** What selecting an item does, for the dialog's hint. */
-export const SELECT_MEANS: Record<DigestItem["kind"], string> = {
+const SELECT_MEANS: Record<DigestItem["kind"], string> = {
 	pending: "activate it",
 	mismatch: "keep it as is and stop asking",
 	renewal: "renew it",
 	expiring: "renew it",
+	change: "apply it",
 };
+
+const CHANGE_MEANS: Record<HeldChange["kind"], string> = {
+	merge: "merge them",
+	contradiction: "archive the older entry",
+	drift: "rewrite it",
+	trim: "archive it",
+	condition: "archive it",
+};
+
+/** What selecting an item does. */
+export function selectMeans(item: DigestItem): string {
+	return item.change ? CHANGE_MEANS[item.change.change.kind] : SELECT_MEANS[item.kind];
+}
+
+/** One entry's evidence in a line: its first quote with session and date, and how much backs it. */
+function entryEvidence(e: Entry): string {
+	const { sessions, restatements } = evidenceSummary(e);
+	if (e.handWritten && e.evidence.length === 0) return "written by hand, no evidence";
+	const first = e.evidence.find((ev) => ev.via !== "manual");
+	const said = first ? `you said "${oneLine(first.quote, 120)}" (session ${first.session?.slice(0, 8) ?? "?"}, ${shortDate(first.at)}) · ` : "";
+	const edited = e.handWritten ? ", written by hand" : e.handEdited ? ", edited by hand" : "";
+	return `${said}${sessions.length} ${sessions.length === 1 ? "session" : "sessions"}, ${restatements} ${restatements === 1 ? "restatement" : "restatements"}${edited}`;
+}
+
+function changeLines(item: DigestItem): { headline: string; lines: string[] } {
+	const { change, entries } = item.change as NonNullable<DigestItem["change"]>;
+	const by = new Map(entries.map((e) => [e.slug, e]));
+	const lines: string[] = [];
+	const show = (role: string, slug: string) => {
+		const e = by.get(slug);
+		if (!e) return;
+		lines.push(`${role} ${slug}: ${oneLine(e.body, 160)}`, `  ${entryEvidence(e)}`);
+	};
+	let target = "";
+	switch (change.kind) {
+		case "merge":
+			target = `${change.drop.join(", ")} → ${change.keep}`;
+			show("keep", change.keep);
+			for (const d of change.drop) show("fold in", d);
+			if (change.text) lines.push(`new text: ${oneLine(change.text, 200)}`);
+			break;
+		case "contradiction":
+			target = `${change.older} vs ${change.newer}`;
+			show("archive (said earlier)", change.older);
+			show("keep (said later)", change.newer);
+			break;
+		case "drift":
+			target = change.slug;
+			show("now", change.slug);
+			lines.push(`new text: ${oneLine(change.text, 200)}`);
+			break;
+		case "trim":
+			target = change.slug;
+			show("archive", change.slug);
+			break;
+		case "condition":
+			target = change.slug;
+			show("archive", change.slug);
+			lines.push(`until: ${by.get(change.slug)?.condition ?? "?"}`);
+			lines.push(`you said "${oneLine(change.evidence.quote, 160)}" (session ${change.session.slice(0, 8)}, ${shortDate(change.evidence.at ?? change.at)})`);
+			break;
+	}
+	lines.push(`from the review of session ${change.session.slice(0, 8)}, ${shortDate(change.at)}${change.why ? `: ${oneLine(change.why, 160)}` : ""}`);
+	if (change.because) lines.push(`asks you: ${change.because}`);
+	return { headline: `${CHANGE_LABEL[change.kind]} · ${item.entry.scope} ${target}`, lines };
+}
 
 /** One digest item: a headline and its evidence lines. Every item shows where it came from. */
 export function digestItemLines(item: DigestItem): { headline: string; lines: string[] } {
+	if (item.change) return changeLines(item);
 	const e = item.entry;
 	const headline = `${KIND_LABEL[item.kind]} · ${e.scope} ${e.slug}`;
 	const lines = [oneLine(e.body, 200)];
@@ -141,7 +241,7 @@ export function digestListDisplay(items: DigestItem[]): MemoryDisplay {
 /** The summary after the user chose. */
 export function digestResultDisplay(result: ApplyDigestResult): MemoryDisplay {
 	if (!result.ok) return { glyph: "◇", tone: "warning", headline: "memory digest not applied", notes: [result.reason ?? ""], open: true };
-	const verbs: Record<string, string> = { accepted: "activated", renewed: "renewed", kept: "kept", snoozed: `snoozed ${SNOOZE_DAYS} days`, dropped: "dropped", expires: "left to expire", skipped: "skipped" };
+	const verbs: Record<string, string> = { applied: "applied", accepted: "activated", renewed: "renewed", kept: "kept", snoozed: `snoozed ${SNOOZE_DAYS} days`, dropped: "dropped", expires: "left to expire", skipped: "skipped" };
 	const notes = result.outcomes.map((o) => `${verbs[o.result]} · ${o.item.entry.scope} ${o.item.entry.slug}${o.note ? ` (${o.note})` : ""}`);
 	if (result.run) notes.push("/memory undo-review reverses these changes");
 	const counts = new Map<string, number>();

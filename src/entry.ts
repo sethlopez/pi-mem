@@ -18,6 +18,9 @@ export const KINDS = ["instruction", "preference", "fact", "lesson"] as const;
 export type Kind = (typeof KINDS)[number];
 export type Scope = "global" | "project";
 export type Status = "active" | "pending";
+/** Why an entry left the store: forgotten, expired, or a review change (merged into another, superseded by a newer one, trimmed to fit, its condition met). */
+export const ARCHIVE_REASONS = ["forgot", "expired", "merged", "superseded", "trimmed", "met"] as const;
+export type ArchiveReason = (typeof ARCHIVE_REASONS)[number];
 
 export interface Evidence {
 	via: "remember" | "restate" | "forget" | "restore" | "review" | "manual";
@@ -48,7 +51,7 @@ export interface Entry {
 	paths?: string[];
 	bodyHash?: string;
 	evidence: Evidence[];
-	archived?: "forgot" | "expired";
+	archived?: ArchiveReason;
 	archivedAt?: string;
 	/** The body as stored, at most MAX_BODY_CHARS. */
 	body: string;
@@ -153,7 +156,7 @@ export function parseEntry(text: string, path: string, scope: Scope): Entry {
 	const bodyHash = str(data.bodyHash);
 	const renewals = Number(data.renewals ?? 0);
 	const paths = Array.isArray(data.paths) ? data.paths.map(str).filter((p): p is string => !!p) : undefined;
-	const archived = data.archived === "forgot" || data.archived === "expired" ? data.archived : undefined;
+	const archived = ARCHIVE_REASONS.includes(data.archived as ArchiveReason) ? (data.archived as ArchiveReason) : undefined;
 	return {
 		scope,
 		path,

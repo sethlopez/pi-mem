@@ -7,9 +7,9 @@ Phases 1 to 4 of the design plan are built: the store, the snapshot, the `rememb
 `restore`, `recall`, `record`, and `flag` tools, the safety checks, the `/memory` commands,
 citation-driven renewal, path-scoped delivery through tool results, search over past session
 transcripts, and the review queue's bookkeeping. Of phase 5, the review engine is built: it saves
-missed entries and renews relied-on ones, with undo. So is the digest, for pending entries,
-changed evidence, held renewals, and entries ending soon. Merges, drift, trims, and promotions
-are not.
+missed entries, renews relied-on ones, merges duplicates, resolves contradictions, rewrites
+drift, trims over-budget scopes, and finds met conditions, with undo. So is the digest, which
+holds whatever needs you. Promotions and skills are not built yet.
 
 ## Install
 
@@ -78,17 +78,25 @@ Run `npm install` in this directory first.
   session's flags, the existing entries, and the context files. It proposes entries the user
   scoped beyond a task, and renewals for entries the session relied on. Every proposed entry goes
   through the same checks as `remember`, including the quote. Renewals are rate-limited from the
-  session's date, at most one per entry per run. The session then goes into `reviews.json`, its
+  session's date, at most one per entry per run. It also proposes changes to existing entries:
+  merging duplicates (evidence and the longest end are kept), archiving the older side of a
+  contradiction (the entry you said last wins), rewriting an entry that says more than its quotes
+  (drift), archiving low-value entries when a scope is over its prompt budget (trims), and
+  archiving an entry whose `until` condition a typed message says is met (with that quote as
+  evidence). These apply automatically unless they would drop or rewrite an entry you wrote or
+  edited by hand, or `autoApply` is off; then they wait in the digest. Met conditions always wait.
+  Removed entries go to the archive (`merged`, `superseded`, `trimmed`, `met`) and `restore` brings
+  them back. The session then goes into `reviews.json`, its
   flags are cleared, and the counters drop. Every changed file is backed up first under
   `archive/reviews/<project>/<run>/` with a journal, so `/memory undo-review` puts back each run,
   newest first, and a crashed run is finished from its journal at the next review. In print,
   json, and rpc mode the review only lists what it would do.
 - **Digest.** After a review, and with `/memory digest` at any time, one list of what needs you:
-  pending entries, entries whose source message changed in its session file, renewals the review
-  held (with `autoApply: false`), and entries ending within 7 days once half their window has
-  passed. Each item shows its evidence: the quote, its session and date, and how many sessions
+  pending entries, entries whose source message changed in its session file, renewals and entry
+  changes the review held, and entries ending within 7 days once half their window has passed. Each item shows its evidence: the quote, its session and date, and how many sessions
   and restatements back it. Select any to activate, keep, or renew; a fixed end asks for a new
-  one. Unselected pending and changed-evidence items wait 60 days (`digest.json`), unselected
+  one. A held change shows every entry it touches with that entry's evidence. Unselected pending,
+  changed-evidence, and change items wait 60 days (`digest.json`), unselected
   held renewals are dropped, and expiring entries simply expire. The changes go through a review
   journal, so `/memory undo-review` reverses them. Outside the TUI the digest is a list only.
 - **Moved repositories.** `meta.json` records the root commit. When a new project ID has no
@@ -132,7 +140,7 @@ Read only from `~/.pi/agent/settings.json`, never a project's settings:
     "reminder": { "sessions": 5, "flags": 10, "tokens": 500000 },
     "review": {
       "model": "anthropic/claude-haiku-4-5", // unset: the current model
-      "autoApply": true,      // false: new entries wait as pending, renewals wait in the digest
+      "autoApply": true,      // false: new entries wait as pending, renewals and changes wait in the digest
       "tokenBudget": 200000,  // input tokens per run
       "minMessages": 3        // user messages before a session counts and is reviewed
     }

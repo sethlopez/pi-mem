@@ -367,14 +367,18 @@ function describe(entry: Entry): string {
 	return `- ${entry.slug} (${entry.scope}, ${entry.kind}${entry.status === "pending" ? ", pending" : ""}): ${entry.body.replace(/\s+/g, " ")}`;
 }
 
-/** Moves a file into the archive under a timestamped name, after rewriting its frontmatter. */
-async function archive(store: Store, entry: Entry, changes: Record<string, unknown>, now: Date): Promise<string> {
+/**
+ * Moves a file into the archive under a timestamped name, after rewriting its frontmatter.
+ * `before` runs for each target path before it is written, so a review can back it up.
+ */
+export async function archive(store: Store, entry: Entry, changes: Record<string, unknown>, now: Date, before?: (target: string) => Promise<void>): Promise<string> {
 	const text = await readText(entry.path);
 	if (text === undefined) throw new Error("gone");
 	const content = updateEntryText(text, changes);
 	const dir = store.archiveDir(entry.scope);
 	for (let offset = 0; ; offset++) {
 		const target = join(dir, `${entry.slug}.${stamp(new Date(now.getTime() + offset * 1000))}.md`);
+		await before?.(target);
 		if (await atomicCreate(target, content)) {
 			await fs.rm(entry.path, { force: true });
 			return target;
@@ -505,7 +509,8 @@ export async function restore(store: Store, session: SessionInfo | undefined, pa
 	const changes: Record<string, unknown> = { archived: undefined, archivedAt: undefined, evidence: trimEvidence([...chosen.evidence, evidence]) };
 	const lapsed = chosen.expires !== undefined && (parseIso(chosen.expires)?.getTime() ?? 0) <= now.getTime();
 	let note: string;
-	if (chosen.archived === "forgot" && !lapsed) {
+	// Forgotten or removed by a review change: back exactly as it was, unless its end has passed.
+	if (chosen.archived !== "expired" && !lapsed) {
 		note = chosen.expires ? endsNote(chosen) : "permanent";
 	} else if (chosen.renewable || chosen.expires === undefined) {
 		// An expired renewable entry gets a fresh first window and keeps its renewal count.

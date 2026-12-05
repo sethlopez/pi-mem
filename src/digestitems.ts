@@ -10,16 +10,17 @@
 import { join } from "node:path";
 import { type Entry, type Evidence, sha256, trimEvidence, updateEntryText } from "./entry.ts";
 import { atomicWrite, readText, tryLock } from "./fsutil.ts";
+import { applyChange, changeSlugs, staleReason } from "./changes.ts";
 import { Journal, newRunName } from "./review.ts";
 import { messageTexts } from "./sessionfile.ts";
-import type { DigestState, HeldRenewal, Store } from "./store.ts";
+import { type DigestState, type HeldChange, heldChangeKey, type HeldRenewal, type Store } from "./store.ts";
 import { DAY_MS, iso, parseIso, parseUntil, renew, RENEWAL_WINDOWS_DAYS } from "./time.ts";
 
 export const SNOOZE_DAYS = 60;
 export const EXPIRING_DAYS = 7;
 const DIGEST_LOCK_STALE_MS = 6 * 3_600_000;
 
-export type DigestKind = "pending" | "mismatch" | "renewal" | "expiring";
+export type DigestKind = "pending" | "mismatch" | "renewal" | "expiring" | "change";
 
 export interface DigestItem {
 	/** Stable across runs: names the item in snoozes. */
@@ -30,6 +31,8 @@ export interface DigestItem {
 	mismatch?: { evidence: Evidence; now?: string };
 	/** For a held renewal. */
 	held?: HeldRenewal;
+	/** For a held review change: the change, and every entry it touches (`entry` is the first). */
+	change?: { change: HeldChange; entries: Entry[] };
 }
 
 /** Where an entry's evidence comes from: sessions and restatements, for the digest's evidence lines. */
@@ -97,6 +100,13 @@ export async function collectDigest(store: Store, now: Date): Promise<DigestItem
 		const entry = bySlug.get(held.slug);
 		if (entry?.status === "active" && entry.renewable && entry.expires !== undefined) items.push({ key: `renewal:${held.slug}:${held.session}`, kind: "renewal", entry, held });
 	}
+	for (const change of state.changes) {
+		const key = heldChangeKey(change);
+		// Stale ones are dropped when the digest is applied.
+		if (staleReason(change, bySlug)) continue;
+		const touched = changeSlugs(change).map((s) => bySlug.get(s) as Entry);
+		items.push({ key: `change:${key}`, kind: "change", entry: touched[0] as Entry, change: { change, entries: touched } });
+	}
 	const soon = now.getTime() + EXPIRING_DAYS * DAY_MS;
 	for (const entry of entries) {
 		const end = parseIso(entry.expires)?.getTime();
@@ -113,7 +123,7 @@ export async function collectDigest(store: Store, now: Date): Promise<DigestItem
 export interface DigestOutcome {
 	item: DigestItem;
 	/** What happened, for the summary. */
-	result: "accepted" | "renewed" | "kept" | "snoozed" | "dropped" | "expires" | "skipped";
+	result: "accepted" | "renewed" | "kept" | "snoozed" | "dropped" | "expires" | "skipped" | "applied";
 	note?: string;
 }
 
@@ -171,7 +181,8 @@ export async function applyDigest(store: Store, items: DigestItem[], selected: R
 		let stateChanged = false;
 
 		// Expiring entries first, so a held renewal for the same entry is not applied twice.
-		const order: DigestKind[] = ["pending", "mismatch", "expiring", "renewal"];
+		// Changes last: a merge or archive may remove an entry another item renews.
+		const order: DigestKind[] = ["pending", "mismatch", "expiring", "renewal", "change"];
 		const sorted = [...items].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
 		for (const item of sorted) {
 			const chosen = selected.has(item.key);
@@ -233,6 +244,22 @@ export async function applyDigest(store: Store, items: DigestItem[], selected: R
 				outcomes.push({ item, result: done ? "renewed" : "skipped", note: done ? (next?.expires ? `ends ${next.expires.slice(0, 10)}` : "now permanent") : "the file is gone" });
 				continue;
 			}
+			if (item.kind === "change") {
+				const change = item.change?.change as HeldChange;
+				if (!chosen) {
+					state.snoozed[item.key] = iso(new Date(now.getTime() + SNOOZE_DAYS * DAY_MS));
+					stateChanged = true;
+					outcomes.push({ item, result: "snoozed" });
+					continue;
+				}
+				const key = heldChangeKey(change);
+				state.changes = state.changes.filter((c) => heldChangeKey(c) !== key);
+				stateChanged = true;
+				const j = await open();
+				const done = await applyChange({ store, now, backup: (path) => j.backup("digest", path) }, change);
+				outcomes.push({ item, result: done.ok ? "applied" : "skipped", note: done.ok ? done.note : done.reason });
+				continue;
+			}
 			// A renewal the review held.
 			const held = item.held as HeldRenewal;
 			state.held = state.held.filter((h) => !(h.slug === held.slug && h.session === held.session));
@@ -255,6 +282,13 @@ export async function applyDigest(store: Store, items: DigestItem[], selected: R
 			outcomes.push({ item, result: done ? "renewed" : "skipped", note: done ? (next?.expires ? `ends ${next.expires.slice(0, 10)}` : "now permanent") : "the file is gone" });
 		}
 
+		// Held changes whose entries are gone or changed can never apply: drop them.
+		const live = new Map((await store.loadAll()).entries.map((e) => [e.slug, e]));
+		const fresh = state.changes.filter((c) => !staleReason(c, live));
+		if (fresh.length !== state.changes.length) {
+			state.changes = fresh;
+			stateChanged = true;
+		}
 		if (stateChanged) {
 			// Expired snoozes are dropped as the file is rewritten.
 			const snoozed: DigestState["snoozed"] = {};
