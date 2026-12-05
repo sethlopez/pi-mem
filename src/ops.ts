@@ -311,7 +311,10 @@ export interface ForgetParams {
 	quote?: string;
 }
 
-export async function forget(store: Store, session: SessionInfo | undefined, params: ForgetParams, now = new Date()): Promise<OpResult> {
+/** Asks the user before a model-requested forget archives anything. Resolves true to go ahead. */
+export type ConfirmForget = (entry: Entry, quote: string) => Promise<boolean>;
+
+export async function forget(store: Store, session: SessionInfo | undefined, params: ForgetParams, now = new Date(), confirm?: ConfirmForget): Promise<OpResult> {
 	if (store.readOnlyFormat) return rejected("memory is read-only (written by a newer version of this extension)");
 	const slug = params.slug.trim().toLowerCase();
 	let evidence: Evidence;
@@ -337,6 +340,14 @@ export async function forget(store: Store, session: SessionInfo | undefined, par
 			};
 		}
 		return rejected(`no entry named "${slug}"`);
+	}
+	// A quote can be real typed text that never asked for this, such as "keep the change minimal".
+	if (confirm && !(await confirm(entry, evidence.quote))) {
+		return {
+			ok: false,
+			text: `Not forgotten: the user declined to archive "${slug}". Keep following it. Do not call forget for it again unless the user asks.`,
+			display: { glyph: "◇", tone: "warning", headline: `${entry.scope} memory kept · ${slug}`, body: entry.body, notes: ["you declined the forget request"] },
+		};
 	}
 	const lock = await store.writeLock(entry.scope);
 	let target: string;

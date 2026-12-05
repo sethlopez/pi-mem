@@ -31,7 +31,8 @@ Run `npm install` in this directory first.
 - **Evidence.** `remember`, `forget`, and `restore` need a quote of the user's own words. Code
   checks that the quote appears in a message the user typed on the active branch, then copies the
   message ID, time, and hash. Doubtful quotes save the entry as `pending`, and pending entries are
-  not injected.
+  not injected. When the model calls `forget`, a dialog shows the entry and the quote, and nothing
+  is archived unless the user confirms. Without a UI, the model's `forget` refuses.
 - **Expiry.** New entries last 7 days unless the user gave an end (`3d`, `friday`, `2026-12-18`,
   `permanent`). Restating an entry renews it: 7, 14, 28, then 56 days, then permanent. Expired
   entries move to `archive/`. Nothing is deleted.

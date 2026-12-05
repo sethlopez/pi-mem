@@ -348,18 +348,26 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			name: "forget",
 			label: "Forget",
 			description:
-				"Retire a memory entry the user says no longer applies. It moves to the archive, nothing is deleted. quote: the user's exact words asking to drop it. The entry stays in this session's prompt; stop following it as soon as this succeeds.",
+				"Retire a memory entry the user says no longer applies. The user confirms in a dialog before anything changes. It moves to the archive, nothing is deleted. quote: the user's exact words asking to drop it; use it only when the user asked to drop or stop this entry, not to resolve a conflict between an entry and a task. The entry stays in this session's prompt; stop following it as soon as this succeeds.",
 			promptSnippet: "Retire a memory entry the user says no longer applies",
 			parameters: Type.Object({
 				slug: Type.String(),
 				quote: Type.String({ description: "The user's exact words asking to drop it." }),
 			}),
 			executionMode: "sequential",
-			async execute(_id, params, _signal, _onUpdate, ctx) {
+			async execute(_id, params, signal, _onUpdate, ctx) {
 				await ready;
 				const refused = headlessRefusal(ctx);
 				if (refused) return textResult(refused);
-				return textResult(await forget(store, sessionInfo(ctx), params, now()));
+				// The model asked; the user decides. Without a dialog there is no one to ask, so nothing changes.
+				if (!ctx.hasUI) return textResult({ ok: false, text: "Not forgotten: no one is here to confirm. Ask the user to run /memory forget.", display: { glyph: "◇", tone: "warning", headline: "memory not changed · no confirmation possible" } });
+				const confirm = (entry: Entry, quote: string) =>
+					ctx.ui.confirm(
+						`Forget ${entry.scope} memory "${entry.slug}"?`,
+						`${entry.body.trim()}\n\nThe model wants to archive this, citing your words:\n"${quote}"\n\nIt moves to the archive. /memory restore ${entry.slug} brings it back.`,
+						{ signal },
+					);
+				return textResult(await forget(store, sessionInfo(ctx), params, now(), confirm));
 			},
 			renderCall: renderCall("forgetting"),
 			renderResult,

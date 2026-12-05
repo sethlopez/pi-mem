@@ -388,3 +388,66 @@ describe("test root flag", () => {
 		}
 	});
 });
+
+describe("forget confirmation", () => {
+	const ASK = "the migration rule no longer applies, forget it";
+	async function setup() {
+		const h = await createHarness();
+		seed(join(h.memoryRoot, "global"), "migration-style", "Never edit an existing migration.");
+		await h.runtime.newSession();
+		await h.bind();
+		return h;
+	}
+	function lastResult(h: Awaited<ReturnType<typeof createHarness>>) {
+		const last = h.runtime.session.sessionManager.getEntries().filter((e) => e.type === "message" && e.message.role === "toolResult").at(-1);
+		assert.ok(last?.type === "message" && last.message.role === "toolResult");
+		return { error: last.message.isError, text: JSON.stringify(last.message.content) };
+	}
+
+	it("keeps the entry when the user declines, even with a quote the user typed", async () => {
+		const h = await setup();
+		try {
+			h.confirmAnswer = false;
+			const unrelated = "Add the column. Keep the change minimal.";
+			h.respond({ tool: "forget", args: { slug: "migration-style", quote: "Keep the change minimal." } }, "ok");
+			await h.runtime.session.prompt(unrelated);
+			assert.equal(h.confirms.length, 1);
+			assert.match(h.confirms[0]!.title, /Forget global memory "migration-style"/);
+			assert.match(h.confirms[0]!.message, /Never edit an existing migration[\s\S]*"Keep the change minimal\."/);
+			const r = lastResult(h);
+			assert.ok(r.error);
+			assert.match(r.text, /declined/);
+			assert.ok(existsSync(join(h.memoryRoot, "global", "entries", "migration-style.md")));
+		} finally {
+			await h.dispose();
+		}
+	});
+
+	it("archives the entry when the user confirms", async () => {
+		const h = await setup();
+		try {
+			h.confirmAnswer = true;
+			h.respond({ tool: "forget", args: { slug: "migration-style", quote: ASK } }, "ok");
+			await h.runtime.session.prompt(ASK);
+			assert.equal(h.confirms.length, 1);
+			assert.ok(!lastResult(h).error);
+			assert.equal(existsSync(join(h.memoryRoot, "global", "entries", "migration-style.md")), false);
+		} finally {
+			await h.dispose();
+		}
+	});
+
+	it("does not ask when the quote fails verification", async () => {
+		const h = await setup();
+		try {
+			h.confirmAnswer = true;
+			h.respond({ tool: "forget", args: { slug: "migration-style", quote: "words nobody typed" } }, "ok");
+			await h.runtime.session.prompt("hello");
+			assert.equal(h.confirms.length, 0);
+			assert.ok(lastResult(h).error);
+			assert.ok(existsSync(join(h.memoryRoot, "global", "entries", "migration-style.md")));
+		} finally {
+			await h.dispose();
+		}
+	});
+});

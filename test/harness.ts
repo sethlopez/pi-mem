@@ -27,13 +27,17 @@ export interface Harness {
 	runtime: AgentSessionRuntime;
 	requests: Request[];
 	notices: string[];
+	/** Every confirm dialog shown, title and message. */
+	confirms: Array<{ title: string; message: string }>;
+	/** What the next confirm dialogs answer. Defaults to false. */
+	confirmAnswer: boolean;
 	/** Queue the next model responses. A string is a text reply; an object is one tool call. */
 	respond(...steps: Array<string | { tool: string; args: JsonObject }>): void;
 	bind(mode?: "tui" | "print"): Promise<void>;
 	dispose(): Promise<void>;
 }
 
-function stubUI(notices: string[]): ExtensionUIContext {
+function stubUI(notices: string[], dialogs: { confirms: Array<{ title: string; message: string }>; answer(): boolean }): ExtensionUIContext {
 	const noop = () => {};
 	const ui = {
 		notify: (m: string) => {
@@ -43,7 +47,10 @@ function stubUI(notices: string[]): ExtensionUIContext {
 		input: async () => undefined,
 		select: async () => undefined,
 		editor: async () => undefined,
-		confirm: async () => false,
+		confirm: async (title: string, message: string) => {
+			dialogs.confirms.push({ title, message });
+			return dialogs.answer();
+		},
 		getToolsExpanded: () => false,
 	};
 	// SAFETY: pi copies the UI context's own properties, so every method the extension calls must be
@@ -63,6 +70,7 @@ export async function createHarness(opts: { contextFile?: string; now?: () => Da
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 	const requests: Request[] = [];
 	const notices: string[] = [];
+	const confirms: Array<{ title: string; message: string }> = [];
 	const queue: Array<() => AssistantMessage> = [];
 	faux.setResponses(
 		Array.from({ length: 200 }, () => (context: unknown) => {
@@ -95,6 +103,8 @@ export async function createHarness(opts: { contextFile?: string; now?: () => Da
 		runtime,
 		requests,
 		notices,
+		confirms,
+		confirmAnswer: false,
 		respond(...steps) {
 			for (const step of steps) {
 				queue.push(() =>
@@ -103,7 +113,7 @@ export async function createHarness(opts: { contextFile?: string; now?: () => Da
 			}
 		},
 		async bind(mode = "tui") {
-			await runtime.session.bindExtensions(mode === "tui" ? { uiContext: stubUI(notices), mode } : {});
+			await runtime.session.bindExtensions(mode === "tui" ? { uiContext: stubUI(notices, { confirms, answer: () => harness.confirmAnswer }), mode } : {});
 		},
 		async dispose() {
 			await runtime.dispose();

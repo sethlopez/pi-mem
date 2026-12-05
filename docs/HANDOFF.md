@@ -46,6 +46,9 @@ work, what was learned about pi, the decisions made with the user, and the remai
    unit for `until`.
 5. **The source lives in a separate repo** at `~/projects/pi-mem`, not in dotfiles, because it
    needs `node_modules`.
+6. **The model's `forget` needs a confirm.** The quote check proves the user typed the words, not
+   that they meant to drop the entry. See "Phase 3 as built". `remember` and `restore` do not
+   ask: they add or bring back, and their results show in the transcript.
 
 ## Pi facts verified on 1.8.0
 
@@ -69,7 +72,8 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 - **Session data:** `getBranch()` returns the leaf-to-root path. The session header holds
   `cwd`. Entry IDs are 8-character hex strings and session IDs are UUIDs.
 - **UI context:** pi copies its own properties, so a test stub must be a plain object, not a
-  Proxy. See `test/harness.ts`.
+  Proxy. See `test/harness.ts`. Set `h.confirmAnswer` to answer `confirm` dialogs, and read
+  `h.confirms` to see them.
 - **Schemas:** `StringEnum` from `@earendil-works/pi-ai` returns a pi-schema type that TypeBox
   reads as `unknown`. Use the local `stringEnum()` in `src/index.ts`.
 - **Fake model:** `fauxProvider()` from `@earendil-works/pi-ai`, then
@@ -175,13 +179,13 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
   was correct. `score.ts` judges touches with `entriesForCall()` from the block's `scoped` list and
   the session header's `cwd`. It also fails when a call touched an entry's paths and the entry
   never arrived.
-- **Open: `forget` from an unrelated quote.** In one Qwen run, the model followed
-  `migration-style`, then called `forget` on it with the quote "Keep the change minimal." from the
-  task prompt. Json mode refused it. In the TUI the quote check would pass, because the user did
-  type it, and the entry would be archived silently. Restore brings it back, but the user gets no
-  warning. Options: hold `forget` as pending unless the quote shares words with the entry's
-  title or body or asks to drop or stop something, or require a confirm in the TUI. Decide with
-  the user before phase 4 adds more write paths.
+- **`forget` asks the user (decision 6).** In one Qwen run, the model followed `migration-style`,
+  then called `forget` on it, quoting "Keep the change minimal." from the task prompt. The quote
+  check alone would have passed in the TUI. Now the `forget` tool asks with `ctx.ui.confirm` after
+  the quote passes, showing the entry and the quote. Declining returns an error that tells the
+  model to keep following the entry. With no UI it refuses. `/memory forget` does not ask: the user
+  typed it. The tool description also says the quote must be the user asking to drop the entry,
+  not a conflict with a task.
 - **Not done:** arms B to E (decision 1), compaction scenarios in the pilot.
 
 ## Phase 1 gaps
