@@ -1,8 +1,9 @@
 # Handoff: pi-mem
 
-Status as of 2026-12-05. Phases 1 to 4 of 5 are built and committed, and phase 5 is split into
-5a to 5d. 5a and 5b are built and pass their tests, but neither has been run in a real TUI
-session or against a real model. **Next: a real check of 5b, then 5c** (see "Remaining phases"). This file covers the state of the work, what was learned about pi, the
+Status as of 2026-12-05. Phases 1 to 4 are built and committed. Phase 5 is split into 5a to 5d;
+5a and 5b are built and committed (`c94e80b`) and pass their tests, but neither has been run in a
+real TUI session or against a real model. **Next: a real `/memory review` to check the prompt,
+then 5c** (see "Remaining phases"). This file covers the state of the work, what was learned about pi, the
 decisions made with the user, and the remaining phases.
 
 - Design: `docs/design-plan.md`, a copy of the user's plan. It is the source of truth except
@@ -20,7 +21,12 @@ decisions made with the user, and the remaining phases.
   `~/dotfiles/pi/dot-pi/agent/settings.json`. That file is a symlink into the dotfiles repo.
   Edit and commit it there, and follow `~/dotfiles/AGENTS.md`.
 - Memory lives in `~/.pi/agent/memory/`. Never write there in tests. Tests pass a temp `root`
-  to `createMemoryExtension()`.
+  to `createMemoryExtension()`. The `tool_call` guard also blocks the agent's own bash commands
+  whose text names that path, even read-only copies and scripts that only mention it, so a
+  check against real memory is the user's to run. Edit docs that mention the path with the
+  edit tool, not a bash script.
+- Commits are signed through 1Password. A commit can fail with "1Password: failed to fill whole
+  buffer"; retrying later worked. Do not turn signing off.
 - Every phase ends with its exit check from the design plan, run as an automated test where
   possible.
 
@@ -371,13 +377,21 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 
 ## Remaining phases
 
-Phases 2 to 4 are done. See the "as built" sections above. Their original
+Phases 2 to 4, 5a, and 5b are done. See the "as built" sections above. Their original
 plans are in `docs/design-plan.md` and in git history of this file.
 
-### Phase 5: review (next), split into four parts
+### Phase 5: review, split into four parts
 
 The design's phase 5 is too large for one step. The user agreed (2026-12-05) to split it. Each
-part is usable on its own. 5a and 5b are built together.
+part is usable on its own. **5a and 5b are done** (built together, commit `c94e80b`). The design's
+phase 5 exit check is split: "finds a missed entry" and "undo restores every file" belong to 5b
+(passing in tests); "every digest item shows its evidence" belongs to 5c.
+
+**Before 5c, check 5b for real.** In a TUI session in a project with several sessions of 3+
+user messages since phase 4, run `/memory review`. Look at what it saves, holds, and skips, and
+whether quotes fail verification (the model must copy the user's words exactly). Tune
+`REVIEW_SYSTEM` in `src/review.ts` from what it gets wrong. `/memory undo-review` reverses the run.
+For a cautious first try, set `memory.review.autoApply: false` so entries land as pending.
 
 - **5a. Reminder, settings, eligibility, relink.** No model calls. The `review.*` and
   reminder settings; the reminder notification when a threshold is crossed (5 sessions,
@@ -390,10 +404,22 @@ part is usable on its own. 5a and 5b are built together.
   backups under `archive/reviews/<ts>/`; `reviews.json`; counter decrements; crash recovery;
   `/memory undo-review`; proposal-only output in print, json, and rpc mode. Exit: a review over
   5 sessions finds a missed entry, and undo restores every file.
-- **5c. Digest, and changes that can become digest items.** The digest UI (pending entries,
-  hash mismatches, met conditions, entries ending within 7 days, accept or renew, 60-day
-  snooze), then merges, contradictions, drift rewrites, and trims, each a digest item when the
-  entry was written or edited by hand. Exit: every digest item shows its evidence.
+- **5c (next). Digest, and changes that can become digest items.** The digest UI (pending
+  entries, hash mismatches, met conditions, entries ending within 7 days, accept or renew,
+  60-day snooze), then merges, contradictions, drift rewrites, and trims, each a digest item when
+  the entry was written or edited by hand. Exit: every digest item shows its evidence.
+  Starting points:
+  - `src/digest.ts` holds the 5b summary (`reviewDisplay`) to grow from.
+  - New proposal kinds go into `Proposals`, `parseProposals`, `REVIEW_SYSTEM`, and
+    `applyProposals()` in `src/review.ts`. Every write must call `journal.backup()` first, so
+    undo covers it.
+  - The digest needs a multi-select. pi's `ctx.ui.select` is single-choice, so build it with
+    `ctx.ui.custom` like `src/confirm.ts`.
+  - Snoozes need a new file (for example `snoozed.json`), written under the review lock and
+    backed up.
+  - 5b skips close-match proposals; merges should pick them up.
+  - Hash mismatches: re-check each evidence item's `messageHash` against its session file when
+    the file still exists (`loadSession()` gives the branch).
 - **5d. Promotions and skills.** Promotion to `AGENTS.md` or `docs/` as an uncommitted edit
   (refused when the target has unstaged changes), project to global, and private skills
   through `resources_discover`.
