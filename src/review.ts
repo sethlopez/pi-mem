@@ -431,7 +431,9 @@ export interface ReviewResult {
 	inputTokens: number;
 	/** Eligible sessions left for the next run. */
 	remaining: number;
-	stoppedBy?: "budget" | "aborted";
+	stoppedBy?: "budget" | "aborted" | "model";
+	/** The model call's error, when it stopped the run. */
+	modelError?: string;
 }
 
 async function runDirs(store: Store): Promise<string[]> {
@@ -525,19 +527,23 @@ export async function runReview(store: Store, opts: ReviewOptions): Promise<Revi
 				break;
 			}
 			opts.progress?.(`reviewing session ${index + 1} of ${queue.length}`);
-			let proposals: Proposals;
-			let tokens = estimate;
+			let reply: Awaited<ReturnType<AskModel>>;
 			try {
-				const reply = await opts.ask(REVIEW_SYSTEM, prompt, opts.signal);
-				tokens = reply.inputTokens || estimate;
-				result.inputTokens += tokens;
+				reply = await opts.ask(REVIEW_SYSTEM, prompt, opts.signal);
+			} catch (err) {
+				// The model is unreachable or refused: every later session would fail the same way.
+				// Nothing was written for this session, so it and the rest stay for the next run.
+				result.stoppedBy = opts.signal?.aborted ? "aborted" : "model";
+				if (!opts.signal?.aborted) result.modelError = (err as Error).message;
+				break;
+			}
+			const tokens = reply.inputTokens || estimate;
+			result.inputTokens += tokens;
+			let proposals: Proposals;
+			try {
 				proposals = parseProposals(reply.text);
 			} catch (err) {
-				if (opts.signal?.aborted) {
-					result.stoppedBy = "aborted";
-					break;
-				}
-				// Left unreviewed: the next run tries it again.
+				// A reply that is not the JSON asked for. Left unreviewed: the next run tries it again.
 				result.sessions.push({ session: item.session, started: item.started, error: (err as Error).message });
 				continue;
 			}

@@ -48,6 +48,7 @@ export function reviewDisplay(result: ReviewResult, store: Store, model: string,
 	if (result.mode === "dry-run") notes.push("proposals only: nothing was changed (the review applies changes only in the interactive TUI)");
 	else if (result.mode === "propose-pending") notes.push(small ? `${model} has a context window under 64K tokens, so new entries wait as pending and renewals are not applied` : "review.autoApply is off: new entries wait as pending and renewals are not applied");
 	if (result.stoppedBy === "budget") notes.push(`stopped at the review token budget; ${result.remaining} ${result.remaining === 1 ? "session remains" : "sessions remain"} for the next run`);
+	else if (result.stoppedBy === "model") notes.push(`stopped: the review model could not be reached (${oneLine(result.modelError ?? "", 160)}). Nothing was changed for the ${result.remaining} remaining ${result.remaining === 1 ? "session" : "sessions"}; run /memory review again once the model is available`);
 	else if (result.stoppedBy === "aborted") notes.push(`cancelled; ${result.remaining} ${result.remaining === 1 ? "session remains" : "sessions remain"}`);
 	else if (result.remaining > 0) notes.push(`${result.remaining} ${result.remaining === 1 ? "session remains" : "sessions remain"}`);
 	if (result.run) notes.push("/memory undo-review reverses this run");
@@ -60,7 +61,7 @@ export function reviewDisplay(result: ReviewResult, store: Store, model: string,
 	if (held) counts.push(`${held} held for you`);
 	if (renewed) counts.push(`${renewed} renewed`);
 	if (!saved && !held && !renewed) counts.push("no changes");
-	const tone = held > 0 || result.sessions.some((s) => s.error) ? "warning" : "accent";
+	const tone = held > 0 || result.stoppedBy === "model" || result.sessions.some((s) => s.error) ? "warning" : "accent";
 	return { glyph: "◆", tone, headline: `memory review · ${counts.join(", ")}`, notes, open: true };
 }
 

@@ -71,6 +71,22 @@ export function readSettings(path: string): Settings {
 	};
 }
 
+/**
+ * The model `review.model` names. An exact `provider/id` wins. Otherwise an ID without its date
+ * suffix, such as `claude-haiku-4-5` for `claude-haiku-4-5-20251001`, picks the newest dated
+ * version of that provider's model.
+ */
+export function findReviewModel<M extends { provider: string; id: string }>(models: readonly M[], spec: string): M | undefined {
+	const slash = spec.indexOf("/");
+	const provider = spec.slice(0, slash);
+	const id = spec.slice(slash + 1);
+	const mine = models.filter((m) => m.provider === provider);
+	const exact = mine.find((m) => m.id === id);
+	if (exact) return exact;
+	const dated = mine.filter((m) => m.id.startsWith(`${id}-`) && /^\d{8}$/.test(m.id.slice(id.length + 1)));
+	return dated.sort((a, b) => b.id.localeCompare(a.id))[0];
+}
+
 /** Which reminder thresholds the counters reach, as words for the notification. */
 export function reachedThresholds(counters: { sessions: number; flags: number; tokens: number }, t: ReminderThresholds): string[] {
 	const out: string[] = [];

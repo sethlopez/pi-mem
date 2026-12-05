@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { markerHash } from "../src/quote.ts";
 import { relink, relinkCandidate } from "../src/relink.ts";
 import { type AskModel, eligibleSessions, parseProposals, reviewPrompt, runReview, transcriptText, undoReview } from "../src/review.ts";
-import { reachedThresholds, readSettings } from "../src/settings.ts";
+import { findReviewModel, reachedThresholds, readSettings } from "../src/settings.ts";
 import { loadSession } from "../src/sessionfile.ts";
 import { Store, writeMetaFile } from "../src/store.ts";
 
@@ -86,6 +86,19 @@ describe("settings and reminder", () => {
 		assert.equal(s.review.autoApply, false);
 		assert.equal(s.review.minMessages, 5);
 		assert.equal(readSettings(join(dir, "missing.json")).review.autoApply, true);
+	});
+
+	it("finds the review model by exact ID, or by an ID without its date suffix", () => {
+		const models = [
+			{ provider: "claude-code", id: "claude-haiku-4-5-20251001" },
+			{ provider: "claude-code", id: "claude-haiku-4-5-20250601" },
+			{ provider: "claude-code", id: "claude-haiku-5-5" },
+			{ provider: "anthropic", id: "claude-haiku-4-5" },
+		];
+		assert.equal(findReviewModel(models, "claude-code/claude-haiku-4-5")?.id, "claude-haiku-4-5-20251001");
+		assert.equal(findReviewModel(models, "anthropic/claude-haiku-4-5")?.provider, "anthropic");
+		assert.equal(findReviewModel(models, "claude-code/claude-haiku-5-5")?.id, "claude-haiku-5-5");
+		assert.equal(findReviewModel(models, "claude-code/claude-haiku"), undefined);
 	});
 
 	it("names the thresholds the counters reach", () => {
@@ -249,6 +262,23 @@ describe("review run", () => {
 		assert.match(r.sessions[0]?.error ?? "", /no JSON object/);
 		assert.equal((await store.reviewed()).size, 0);
 		assert.equal(r.remaining, 1);
+	});
+
+	it("stops at the first failed model call and leaves every session for the next run", async () => {
+		const { store, sessions } = setup();
+		for (const id of ["s1", "s2", "s3"]) listSession(store, { session: id, file: writeSession(sessions, id, CHAT), started: `2026-12-0${id.slice(1)}T00:00:00Z` });
+		let calls = 0;
+		const down: AskModel = async () => {
+			calls++;
+			throw new Error("Connection error.: connect ECONNREFUSED 127.0.0.1:8000");
+		};
+		const r = await runReview(store, reviewOpts(down));
+		assert.equal(calls, 1);
+		assert.equal(r.stoppedBy, "model");
+		assert.match(r.modelError ?? "", /ECONNREFUSED/);
+		assert.equal(r.remaining, 3);
+		assert.equal((await store.reviewed()).size, 0);
+		assert.equal(existsSync(store.reviewRunsDir()), false);
 	});
 
 	it("refuses while another review holds the lock", async () => {

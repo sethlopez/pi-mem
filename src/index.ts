@@ -30,7 +30,7 @@ import { type Counters, DEFAULT_ROOT, EMPTY_COUNTERS, projectIdFor, type Session
 import { type AskModel, COUNTED_ENTRY_TYPE, runReview, undoReview } from "./review.ts";
 import { reviewDisplay, undoDisplay } from "./digest.ts";
 import { relink, relinkCandidate } from "./relink.ts";
-import { MIN_REVIEW_CONTEXT, readSettings, reachedThresholds, type Settings } from "./settings.ts";
+import { findReviewModel, MIN_REVIEW_CONTEXT, readSettings, reachedThresholds, type Settings } from "./settings.ts";
 
 export const BLOCK_ENTRY = "pi-mem/block";
 export const DISPLAY_ENTRY = "pi-mem/display";
@@ -632,9 +632,9 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 
 		/** `/memory review`: one model call per unreviewed session, outside the conversation. */
 		async function review(ctx: ExtensionContext): Promise<MemoryDisplay> {
-			const model = settings.review.model ? ctx.modelRegistry.find(settings.review.model.split("/")[0] ?? "", settings.review.model.split("/").slice(1).join("/")) : ctx.model;
+			const model = settings.review.model ? findReviewModel(ctx.modelRegistry.getAll(), settings.review.model) : ctx.model;
 			if (!model) {
-				return { glyph: "◇", tone: "warning", headline: "memory review not run · no model", notes: [settings.review.model ? `review.model "${settings.review.model}" is not a known model` : "select a model first"], open: true };
+				return { glyph: "◇", tone: "warning", headline: "memory review not run · no model", notes: [settings.review.model ? `review.model "${settings.review.model}" is not a known model. If its provider is a local server, it may not be running; pi --list-models shows what pi can see` : "select a model first"], open: true };
 			}
 			const ask: AskModel = async (system, user, signal) => {
 				const reply = await ctx.modelRegistry.complete(model, { systemPrompt: system, messages: [{ role: "user", content: user, timestamp: Date.now() }] }, { signal });
