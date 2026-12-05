@@ -164,7 +164,7 @@ describe("maintenance and recall", () => {
 		const r = await recall(store, "integration tests");
 		assert.equal(r.hits[0]?.source, "archive");
 		assert.match(r.text, /^<stored-memory-data/);
-		const none = await recall(store, "integration", ["entries"]);
+		const none = await recall(store, "integration", { sources: ["entries"] });
 		assert.equal(none.hits.length, 0);
 	});
 });

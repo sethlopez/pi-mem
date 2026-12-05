@@ -35,6 +35,38 @@ export type ScopeEvent =
 	/** The model cited an entry in a chat reply. Folded into frontmatter at the next fresh block. */
 	| { type: "cite"; slug: string; at: string; session: string; message: string };
 
+/** One line of a project's `sessions.jsonl`. Several lines may name one session; later fields win. */
+export interface SessionLine {
+	session: string;
+	/** The session file, when the session is persisted. */
+	file?: string;
+	cwd?: string;
+	started?: string;
+	/** A headless session: print or json mode, which is how sub-agents run. The review skips it. */
+	subagent?: boolean;
+	/** Set by `/memory off`, cleared by `/memory on`. The review and transcript search skip it. */
+	off?: boolean;
+}
+
+/** One line of a project's `flags.jsonl`: something the model thought might be worth remembering. */
+export interface FlagLine {
+	note: string;
+	session: string;
+	message?: string;
+	at: string;
+}
+
+/** A project's `counters.json`, for the footer and the review reminder. */
+export interface Counters {
+	/** Sessions with enough user messages to review, not yet reviewed. */
+	sessions: number;
+	flags: number;
+	/** New context tokens (input, cache writes, output) across those sessions. */
+	tokens: number;
+}
+
+export const EMPTY_COUNTERS: Counters = { sessions: 0, flags: 0, tokens: 0 };
+
 /** How far `events.jsonl` has been folded into entries, as a byte offset. */
 interface FoldState {
 	offset: number;
@@ -264,6 +296,72 @@ export class Store {
 
 	metaPath(id: string): string {
 		return join(this.root, "projects", id, "meta.json");
+	}
+
+	recordsDir(): string {
+		return join(this.scopeDir("project"), "records");
+	}
+
+	sessionsPath(): string {
+		return join(this.scopeDir("project"), "sessions.jsonl");
+	}
+
+	flagsPath(): string {
+		return join(this.scopeDir("project"), "flags.jsonl");
+	}
+
+	countersPath(): string {
+		return join(this.scopeDir("project"), "counters.json");
+	}
+
+	countersLockPath(): string {
+		return join(this.root, "locks", `counters-${this.projectId}.lock`);
+	}
+
+	/** The project's sessions, merged by session ID in file order. Empty outside a project. */
+	async sessions(): Promise<Map<string, SessionLine>> {
+		const map = new Map<string, SessionLine>();
+		if (!this.projectId) return map;
+		for (const line of await readJsonLines<SessionLine>(this.sessionsPath())) {
+			if (!line || typeof line.session !== "string") continue;
+			map.set(line.session, { ...map.get(line.session), ...line });
+		}
+		return map;
+	}
+
+	async readCounters(): Promise<Counters> {
+		if (!this.projectId) return { ...EMPTY_COUNTERS };
+		const text = await readText(this.countersPath());
+		if (text === undefined) return { ...EMPTY_COUNTERS };
+		try {
+			const raw = JSON.parse(text) as Partial<Counters>;
+			const n = (v: unknown) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0);
+			return { sessions: n(raw.sessions), flags: n(raw.flags), tokens: n(raw.tokens) };
+		} catch {
+			return { ...EMPTY_COUNTERS };
+		}
+	}
+
+	/**
+	 * Adds a delta to `counters.json` under a short lock. Returns the new counters, or undefined when
+	 * another session held the lock; the caller keeps the delta for its next try.
+	 */
+	async addCounters(delta: Counters): Promise<Counters | undefined> {
+		if (!this.projectId) return undefined;
+		const lock = await tryLock(this.countersLockPath(), 500);
+		if (!lock) return undefined;
+		try {
+			const current = await this.readCounters();
+			const next: Counters = {
+				sessions: Math.max(0, current.sessions + delta.sessions),
+				flags: Math.max(0, current.flags + delta.flags),
+				tokens: Math.max(0, current.tokens + delta.tokens),
+			};
+			await atomicWrite(this.countersPath(), `${JSON.stringify(next)}\n`);
+			return next;
+		} finally {
+			await lock.release();
+		}
 	}
 }
 

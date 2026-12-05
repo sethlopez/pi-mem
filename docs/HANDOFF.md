@@ -1,14 +1,15 @@
 # Handoff: pi-mem
 
-Status as of 2026-12-04. Phases 1 to 3 of 5 are built and committed. The phase 3 pilot passed on
-two local models, and the model's `forget` now asks the user in a dialog. **Next: phase 4**
-(see "Remaining phases"). This file covers the state of the work, what was learned about pi, the
+Status as of 2026-12-05. Phases 1 to 4 of 5 are built and committed. The phase 3 pilot passed on
+two local models, and the model's `forget` now asks the user in a dialog. Phase 4 passed its exit
+check in tests but has not been tried in a real TUI session. **Next: phase 5** (see "Remaining
+phases"). This file covers the state of the work, what was learned about pi, the
 decisions made with the user, and the remaining phases.
 
 - Design: `docs/design-plan.md`, a copy of the user's plan. It is the source of truth except
   where this file records a decision.
 - Usage: `README.md`.
-- Verify: `npm run check`, which runs typecheck and every test. 62 tests. The "under 50 ms with
+- Verify: `npm run check`, which runs typecheck and every test. 77 tests. The "under 50 ms with
   200 entries" test is timing-sensitive and fails when the machine is heavily loaded (seen at
   load average ~200, also without phase 2 code). Rerun it alone before suspecting a regression.
 
@@ -50,6 +51,15 @@ decisions made with the user, and the remaining phases.
 6. **The model's `forget` needs a confirm.** The quote check proves the user typed the words, not
    that they meant to drop the entry. See "Phase 3 as built". `remember` and `restore` do not
    ask: they add or bring back, and their results show in the transcript.
+7. **`record` has no confirm** (decided 2026-12-05). It adds, like `remember`. Headless sessions
+   still refuse it.
+8. **Transcript search backfills.** It covers sessions in `sessions.jsonl` plus older files in
+   pi's session directories whose header cwd lies inside the project, so history from before
+   phase 4 is searchable.
+9. **No BM25 index yet; the scan is ranked instead.** The scan scores every match it reads with
+   BM25 and keeps the best, instead of the first 50. Build the persisted index only when the
+   2-second limit is hit in real use. Measured 2026-12-05 on the user's largest project group
+   (`cad`, 14 files, ~60 MB): 160 to 180 ms without tool output, 280 to 370 ms with it.
 
 ## Pi facts verified on 1.8.0
 
@@ -92,6 +102,13 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 - **Flags:** `pi.getFlag()` is only meaningful from `session_start` on. In tests, pass
   `extensionFlagValues` to `createAgentSessionServices` (see `createHarness({ flags })`). On
   the CLI, put an extension's boolean flag before the prompt.
+- **Session files:** pi writes `~/.pi/agent/sessions/--<cwd with / as ->--/<time>_<id>.jsonl`,
+  unless `--session-dir`, `PI_CODING_AGENT_SESSION_DIR`, or the `sessionDir` setting moves it.
+  pi 1.8.0 never deletes them; only the `/resume` picker (`ctrl+d`) or the user does. The first
+  line is the header with `cwd`. The leaf is the file's last entry, which gives the active
+  branch. pi writes each entry as `{"type","id","parentId",...}` in that order, so
+  `src/transcripts.ts` reads the tree with a regex and parses JSON only for lines with a query
+  word. Sub-agents from `@tintinweb/pi-subagents` persist to the default directory too.
 - **macOS paths:** `projectRoot()` returns real paths (`/private/var/...`) while tool paths and
   `ctx.cwd` may use `/var/...`. `src/deliver.ts` resolves symlinks on both sides.
 - **`-ne` turns off model providers too.** The omlx provider is the extension at
@@ -107,6 +124,8 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 | `src/entry.ts` | Entry parsing, serializing, and comment-preserving updates; slugs; hashes |
 | `src/quote.ts` | Quote verification, typed-input markers, pending rules |
 | `src/block.ts` | Block text, budget order, overflow |
+| `src/records.ts` | `record`, `flag`, and record search |
+| `src/transcripts.ts` | Session file listing and backfill, the streaming BM25 scan, `around` |
 | `src/deliver.ts` | Path-scoped delivery: glob and bash matching, delivery text, delivered set from the branch |
 | `src/confirm.ts` | Yes/no dialog styled like the transcript notices |
 | `src/safety.ts` | Checks for secrets, invisible characters, injection, and overlap with context files |
@@ -135,7 +154,7 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 - **Tests:** units for `mayRenew`, ops tests for folding (four citations in a day → one
   renewal, log unchanged, torn lines, fixed entries), and the exit test in `test/e2e.test.ts`
   (`citation` suite), which drives real sessions with an injected clock (`createHarness({ now })`).
-- **Not yet done:** `/memory off` (phase 4) so the scan has no off switch yet. `events.jsonl` and
+- **Not yet done:** `events.jsonl` and
   `folded.json` are read whole on each fresh block; fine for now, revisit if logs get large.
 
 ## Phase 3 as built
@@ -216,6 +235,45 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
   The test entry `pilot-scenarios-location` has two archived copies in the user's real memory.
   They are harmless and can stay.
 
+## Phase 4 as built
+
+- **Tools:** `record(title, body)` writes `records/<UTC stamp>-<slug>.md` with `title`,
+  `created`, and `session` frontmatter, body up to 20,000 characters, checked for secrets,
+  invisible characters, and injection. `flag(note)` appends `{note, session, message, at}` to
+  `flags.jsonl`, where `message` is the newest user message on the branch. Both refuse when
+  headless (decision 2) or outside a project; `flag` also refuses under `/memory off`.
+- **`recall`:** sources `entries`, `archive`, `records`, `transcripts`, default all, plus
+  `around` and `include_tools`. Output order: entries and archive, then up to 5 records (body cut
+  at 2,000 characters), then up to 20 chat hits. Tails say how many were not shown, when the scan
+  hit its time limit, and how to use `around`. `recall()` in `src/ops.ts` now takes an options
+  object; the transcript list is a callback so ops stays free of pi types.
+- **Scan:** `searchTranscripts()` streams with `readline`, newest file first, checks the time
+  limit per line, and honors the tool's abort signal. Documents for BM25 are every chat message
+  scanned, matched or not. A whole query phrase scores 1.5×. Branch labels are known only for
+  files read to the end; a file cut off by the limit labels its hits `unknown`.
+- **`around`:** takes `<session>/<message>` (a session prefix works) or a bare message ID. Shows 3
+  messages before and after, following the active branch at forks, else the newest child. Text is
+  cut at 1,500 characters, tool output at 500.
+- **`sessions.jsonl`:** written off the start path at every `session_start` whose session ID is
+  not listed yet: `{session, file, cwd, started, subagent?}`. `/memory off` and `on` append
+  `{session, off}`; `Store.sessions()` merges lines by ID, later fields winning.
+- **`counters.json`:** `{sessions, flags, tokens}`, TUI only, under `locks/counters-<id>.lock`
+  with a 500 ms wait. A busy lock keeps the delta in memory for the next turn. A session counts
+  once, at the turn where it reaches 3 user messages (`MIN_REVIEW_MESSAGES`), marked with a
+  `pi-mem/counted` entry so resume does not count it again. Tokens are input + output + cache
+  writes per turn, not cache reads. `flag` adds 1. `/memory off` subtracts a counted session and
+  `on` adds it back. Phase 5 must decrement these as it reviews sessions and clears flags.
+- **`/memory off`:** a `pi-mem/off` entry (`{off: true|false}`, last wins), read at
+  `session_start` so reload and resume keep it. Stops citations, counters, and `flag`. Entries
+  are still injected and delivered. The footer says `off`.
+- **Footer:** `memory: N sessions, N flags, N pending, ...`. The review reminder notification
+  and its thresholds are phase 5.
+- **Exit check:** `test/e2e.test.ts` "records, transcripts, and flags" finds a phrase from a past
+  session with `recall` and walks `around` it. `test/transcripts.test.ts` scans a 20 MB file
+  while a 1 ms timer keeps firing (the TUI is not blocked), and checks the time limit stops early.
+- **Not done:** the BM25 index (decision 9); a real TUI check of `record`, `flag`, `/memory off`,
+  and the footer counters.
+
 ## Phase 1 gaps
 
 - **Not yet checked in a real session:**
@@ -226,45 +284,24 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 - **Missing pieces:**
   - Migrations: only format 1 exists. A newer `format.json` makes the store read-only.
   - `meta.json` is written, but `/memory relink` and the footer offer for it are phase 5.
-  - `/memory off` and `/memory arm` are not built. Drop `arm` (decision 1).
+  - `/memory arm` is not built. Drop it (decision 1).
 - **Retry path:** when `forget` loses a race, it retries with manual evidence instead of the
   quote. This is harmless but loses the quote.
 
 ## Remaining phases
 
-Phases 2 and 3 are done. See "Phase 2 as built" and "Phase 3 as built" above. Their original
+Phases 2 to 4 are done. See the "as built" sections above. Their original
 plans are in `docs/design-plan.md` and in git history of this file.
 
-### Phase 4: records, transcripts, flags (next)
-
-Exit check from the design plan: `recall` finds a phrase from a past session without loading the
-whole session, and without blocking the TUI. Design sections to read first: "Tools" (`record`,
-`recall`, `flag`), "Transcript search", the storage table (`sessions.jsonl`, `counters.json`,
-`flags.jsonl`, `records/`), "Footer", and the mode table.
-
-- **New tools:** `record` and `flag`. Both write, so both follow decision 2 (refuse when
-  headless). Decide with the user whether `record` needs the forget-style confirm. It adds rather
-  than removes, so by decision 6's reasoning it should not.
-- **`sessions.jsonl`:** written at `session_start`. Mark a session as a sub-agent when it is
-  headless (`ctx.mode !== "tui" && ctx.mode !== "rpc"`). This append is the one write headless
-  sessions make: the design's mode table records sub-agents so the review skips them. Per the
-  same table, headless and RPC sessions write no counters and no citation events.
-- **`counters.json`:** updated at `turn_end` under a short lock. It feeds the footer.
-- **Transcript search** in `recall`: stream JSONL files line by line, stop at 50 hits or 2
-  seconds, label hits from abandoned branches, and support `around` and `include_tools`. Build
-  a BM25 index past 50 MB.
-- **`/memory off`:** a custom entry marking the session. The citation scan in `turn_end` and the
-  new `flag` tool must check it. Entries are still injected and delivered.
-- **`recall` sources:** today `entries` and `archive`. Add `records` and `transcripts`, plus the
-  `around` and `include_tools` parameters. The source enum lives in the tool's schema in
-  `src/index.ts`.
-
-### Phase 5: review
+### Phase 5: review (next)
 
 Everything in the design's Review section: the journal and backups, `/memory undo-review`,
 the digest UI, promotions as uncommitted edits, private skills through `resources_discover`,
 `/memory relink`, and `review.*` settings. Model calls go through `ctx.modelRegistry.complete`,
-which should be verified first.
+which should be verified first. Session eligibility reads `sessions.jsonl`: skip `subagent` and
+`off` sessions and the current one. Decrement `counters.json` (`Store.addCounters` with negative
+deltas) for each reviewed session and cleared flag. `src/transcripts.ts` already parses session
+trees and can feed the per-session transcript.
 
 ## Testing approach
 

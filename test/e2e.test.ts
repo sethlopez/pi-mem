@@ -453,3 +453,142 @@ describe("forget confirmation", () => {
 		}
 	});
 });
+
+describe("records, transcripts, and flags", () => {
+	function toolResult(h: Awaited<ReturnType<typeof createHarness>>) {
+		const last = h.runtime.session.sessionManager.getEntries().filter((e) => e.type === "message" && e.message.role === "toolResult").at(-1);
+		assert.ok(last?.type === "message" && last.message.role === "toolResult");
+		return { error: last.message.isError, text: last.message.content.map((c) => (c.type === "text" ? c.text : "")).join("") };
+	}
+	async function sessionLines(h: Awaited<ReturnType<typeof createHarness>>) {
+		const path = join(await projectDir(h), "sessions.jsonl");
+		for (let i = 0; i < 50 && !existsSync(path); i++) await new Promise((r) => setTimeout(r, 10));
+		return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+	}
+
+	it("recall finds a phrase from a past session, labeled as stored data, and shows the messages around it", async () => {
+		const h = await createHarness();
+		try {
+			await h.runtime.session.prompt("the staging password rotates every tuesday at noon");
+			const past = h.runtime.session.sessionManager.getSessionId();
+			await h.runtime.newSession();
+			await h.bind();
+			h.respond({ tool: "recall", args: { query: "staging rotates tuesday", sources: ["transcripts"] } }, "ok");
+			await h.runtime.session.prompt("when does the staging thing rotate?");
+			const found = toolResult(h);
+			assert.ok(!found.error);
+			assert.match(found.text, /^<stored-memory-data/);
+			assert.match(found.text, new RegExp(`\\[chat, [^\\]]+, user\\] ${past}/[0-9a-f]{8}\\nthe staging password rotates every tuesday at noon`));
+			// The current session is not searched: its own question does not come back.
+			assert.doesNotMatch(found.text, /when does the staging/);
+			const ref = /\] ([^\s]+\/[0-9a-f]{8})\n/.exec(found.text)?.[1];
+			assert.ok(ref);
+			h.respond({ tool: "recall", args: { query: "", around: ref } }, "ok");
+			await h.runtime.session.prompt("show me that conversation");
+			const around = toolResult(h);
+			assert.match(around.text, /active branch/);
+			assert.match(around.text, />> \[user, [^\]]+\] [^\n]+\nthe staging password rotates/);
+			assert.match(around.text, /\[assistant, [^\]]+\] [^\n]+\nok/);
+		} finally {
+			await h.dispose();
+		}
+	});
+
+	it("records every session in sessions.jsonl, marking headless ones as sub-agents", async () => {
+		const h = await createHarness();
+		try {
+			const tui = h.runtime.session.sessionManager.getSessionId();
+			await h.runtime.newSession();
+			await h.bind("print");
+			const sub = h.runtime.session.sessionManager.getSessionId();
+			await h.runtime.session.prompt("hello");
+			const lines = await sessionLines(h);
+			for (let i = 0; i < 50 && lines.length < 2; i++) {
+				await new Promise((r) => setTimeout(r, 10));
+				lines.splice(0, lines.length, ...(await sessionLines(h)));
+			}
+			const byId = new Map(lines.map((l) => [l.session, l]));
+			assert.equal(byId.get(tui)?.subagent, undefined);
+			assert.equal(byId.get(sub)?.subagent, true);
+			assert.ok(byId.get(sub)?.file?.endsWith(".jsonl"));
+			// Headless sessions write nothing else: no counters.
+			assert.equal(existsSync(join(await projectDir(h), "counters.json")), false);
+		} finally {
+			await h.dispose();
+		}
+	});
+
+	it("counts a session once it has three user messages, and adds its tokens", async () => {
+		const h = await createHarness();
+		try {
+			for (const text of ["one", "two", "three", "four"]) await h.runtime.session.prompt(text);
+			const counters = JSON.parse(readFileSync(join(await projectDir(h), "counters.json"), "utf8"));
+			assert.equal(counters.sessions, 1);
+			assert.ok(counters.tokens > 0);
+		} finally {
+			await h.dispose();
+		}
+	});
+
+	it("record and flag write in the TUI and refuse when headless", async () => {
+		const h = await createHarness();
+		try {
+			h.respond({ tool: "record", args: { title: "Fixture spike", body: "The fixture races the container." } }, "ok");
+			await h.runtime.session.prompt("record what we found");
+			assert.ok(!toolResult(h).error);
+			h.respond({ tool: "flag", args: { note: "User may prefer pnpm." } }, "ok");
+			await h.runtime.session.prompt("use pnpm here");
+			assert.ok(!toolResult(h).error);
+			const proj = await projectDir(h);
+			assert.equal(readdirSync(join(proj, "records")).length, 1);
+			const flags = readFileSync(join(proj, "flags.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+			assert.equal(flags.length, 1);
+			assert.equal(flags[0].session, h.runtime.session.sessionManager.getSessionId());
+			assert.equal(JSON.parse(readFileSync(join(proj, "counters.json"), "utf8")).flags, 1);
+
+			await h.runtime.newSession();
+			await h.bind("print");
+			h.respond({ tool: "record", args: { title: "Other", body: "x" } }, { tool: "flag", args: { note: "y" } }, "ok");
+			await h.runtime.session.prompt("go");
+			assert.match(toolResult(h).text, /read-only/);
+			assert.equal(readdirSync(join(proj, "records")).length, 1);
+			assert.equal(readFileSync(join(proj, "flags.jsonl"), "utf8").trim().split("\n").length, 1);
+		} finally {
+			await h.dispose();
+		}
+	});
+
+	it("/memory off stops citations, flags, and counters, keeps injection, and hides the session from search", async () => {
+		const h = await createHarness();
+		try {
+			seed(join(h.memoryRoot, "global"), "no-emoji", "Never use emoji in commit messages.");
+			await h.runtime.newSession();
+			await h.bind();
+			await h.runtime.session.prompt("/memory off");
+			h.respond("Done [mem: no-emoji].");
+			await h.runtime.session.prompt("the secret word is marmalade");
+			h.respond({ tool: "flag", args: { note: "maybe" } }, "ok");
+			await h.runtime.session.prompt("two");
+			await h.runtime.session.prompt("three");
+			assert.match(memorySection(h.requests.at(-1)!) ?? "", /no-emoji/);
+			assert.match(toolResult(h).text, /memory off/);
+			const proj = await projectDir(h);
+			// Maintenance logs a "seen" event for the hand-written seed; no citation follows it.
+			assert.doesNotMatch(readFileSync(join(h.memoryRoot, "global", "events.jsonl"), "utf8"), /"cite"/);
+			assert.equal(existsSync(join(proj, "flags.jsonl")), false);
+			assert.equal(existsSync(join(proj, "counters.json")), false);
+			const off = (await sessionLines(h)).filter((l) => l.off === true);
+			assert.equal(off.length, 1);
+
+			// It survives a reload, and a later session cannot find its text.
+			await h.runtime.session.reload?.();
+			await h.runtime.newSession();
+			await h.bind();
+			h.respond({ tool: "recall", args: { query: "marmalade", sources: ["transcripts"] } }, "ok");
+			await h.runtime.session.prompt("what was the word?");
+			assert.match(toolResult(h).text, /No memory matches/);
+		} finally {
+			await h.dispose();
+		}
+	});
+});
