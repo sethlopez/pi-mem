@@ -36,8 +36,9 @@ decisions made with the user, and the remaining phases.
      renewal from restatements, the review, and the digest's expiring list, with reminder
      thresholds lowered to 3 sessions.
    - Optional later: arms A and C only, on Haiku, at 10 scenarios × 3 runs.
-2. **Headless sessions cannot write.** In print and json mode, `remember`, `forget`, and
-   `restore` refuse, and `recall` still works. Sub-agents run headless:
+2. **Headless sessions cannot write.** In print and json mode, `remember`, `forget`,
+   `restore`, `record`, and `flag` refuse, and `recall` still works. Their one write is their
+   `sessions.jsonl` line (phase 4). Sub-agents run headless:
    `@tintinweb/pi-subagents` binds extensions with no mode, which is `print`. Their task prompt
    arrives as an `interactive` input the parent model wrote, so the quote check alone would
    accept it. RPC mode can still write.
@@ -118,9 +119,9 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 
 | File | Holds |
 | --- | --- |
-| `src/index.ts` | Extension wiring: lifecycle, block storage, `tool_call` guard, the four tools, `/memory` |
-| `src/ops.ts` | `remember`, `forget`, `restore`, `recall`, and `maintain`, returning model text and display data |
-| `src/store.ts` | Paths, entry and archive loading, `format.json`, `meta.json`, scope locks |
+| `src/index.ts` | Extension wiring: lifecycle, block storage, `tool_call` guard, the six tools, `sessions.jsonl` line, counters, `/memory` including `off`/`on` |
+| `src/ops.ts` | `remember`, `forget`, `restore`, `recall` (all four sources, `around`), and `maintain`, returning model text and display data |
+| `src/store.ts` | Paths, entry and archive loading, `format.json`, `meta.json`, scope locks, `sessions.jsonl` merge, `counters.json` with its lock |
 | `src/entry.ts` | Entry parsing, serializing, and comment-preserving updates; slugs; hashes |
 | `src/quote.ts` | Quote verification, typed-input markers, pending rules |
 | `src/block.ts` | Block text, budget order, overflow |
@@ -271,8 +272,21 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 - **Exit check:** `test/e2e.test.ts` "records, transcripts, and flags" finds a phrase from a past
   session with `recall` and walks `around` it. `test/transcripts.test.ts` scans a 20 MB file
   while a 1 ms timer keeps firing (the TUI is not blocked), and checks the time limit stops early.
+- **Choices made without asking the user** (said in the phase 4 summary; revisit if the user
+  objects):
+  - `/memory on` exists to undo `/memory off`. The design lists only `off`.
+  - Sessions marked off are also hidden from transcript search, not only from the review.
+  - The current session is never searched: its text is already in context.
+  - The token counter leaves out cache reads, so long cached sessions do not trip the 500K
+    reminder on reads alone.
+- **Backfilled sessions carry no sub-agent mark.** Only sessions started after phase 4 have a
+  `sessions.jsonl` line. Older sub-agent sessions found by backfill look like normal ones. Phase 5
+  should treat a header with `parentSession` as a hint, or review only listed sessions.
+- **Benchmark method:** a throwaway `test/dbg.ts` called `listTranscripts()` with the real session
+  directories and `searchTranscripts()` with `timeLimitMs: 60000`, for queries from rare ("fillet
+  radius") to common ("the"). Repeat it if search feels slow.
 - **Not done:** the BM25 index (decision 9); a real TUI check of `record`, `flag`, `/memory off`,
-  and the footer counters.
+  `/memory on`, the `/memory` review-queue line, and the footer counters.
 
 ## Phase 1 gaps
 
@@ -307,7 +321,10 @@ trees and can feed the per-session transcript.
 
 - `test/units.test.ts` covers pure logic.
 - `test/ops.test.ts` covers the store, including two-session concurrency.
-- `test/e2e.test.ts` drives real pi sessions. Queue model turns with `h.respond(...)`: a
+- `test/transcripts.test.ts` covers the scan (branches, ranking, streaming, time limit),
+  `around`, backfill listing, records, flags, and counters, against hand-written session files.
+- `test/e2e.test.ts` drives real pi sessions. Slash commands run through `session.prompt("/memory off")`.
+  `sessions.jsonl` is written off the start path, so tests poll for it briefly. Queue model turns with `h.respond(...)`: a
   string is a text reply, and `{tool, args}` is a tool call. Inspect `h.requests` to see
   exactly what pi sent. `memorySection()` replays system messages to get the current block.
 - Debug in a test file, not in `/tmp`, so imports resolve: write `test/dbg.ts`, run
