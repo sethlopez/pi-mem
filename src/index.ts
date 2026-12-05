@@ -383,8 +383,10 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 				return items.length > 0 ? items : null;
 			}
 			const store = deps.getStore();
-			const slugs =
-				sub === "restore" ? (await store.loadArchiveAll()).map((e) => e.slug) : sub === "list" ? store.scopes() : (await store.loadAll()).entries.map((e) => e.slug);
+			let slugs: string[];
+			if (sub === "restore") slugs = (await store.loadArchiveAll()).map((e) => e.slug);
+			else if (sub === "list") slugs = store.scopes();
+			else slugs = (await store.loadAll()).entries.map((e) => e.slug);
 			const items = [...new Set(slugs)].filter((s) => s.startsWith(rest)).map((s) => ({ value: `${sub} ${s}`, label: s }));
 			return items.length > 0 ? items : null;
 		},
@@ -416,7 +418,7 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 					}
 					if (store.readOnlyFormat) lines.push("read-only: format.json is newer than this extension");
 					if (!store.projectId) lines.push("no project memory here (home directory)");
-					deps.show(ctx, { glyph: "○", tone: "dim", headline: `memory · ${store.root}`, notes: lines });
+					deps.show(ctx, { glyph: "○", tone: "dim", headline: `memory · ${store.root}`, notes: lines, open: true });
 					return;
 				}
 				case "list": {
@@ -428,22 +430,29 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 					const { entries } = await store.loadAll();
 					const shown = entries.filter((e) => !scope || e.scope === scope);
 					const notes = shown.map((e) => `${e.scope.padEnd(7)} ${e.status.padEnd(7)} ${e.kind.padEnd(11)} ${describeEnd(e).padEnd(16)} r${e.renewals}  ${e.slug}`);
-					deps.show(ctx, { glyph: "○", tone: "dim", headline: `memory list${scope ? ` ${scope}` : ""} · ${shown.length} entries`, notes: notes.length > 0 ? notes : ["(none)"] });
+					deps.show(ctx, { glyph: "○", tone: "dim", headline: `memory list${scope ? ` ${scope}` : ""} · ${shown.length} entries`, notes: notes.length > 0 ? notes : ["(none)"], open: true });
 					return;
 				}
 				case "show": {
-					const slug = rest[0]?.toLowerCase();
+					if (!rest[0]) {
+						ctx.ui.notify("Usage: /memory show <slug>. See /memory list for slugs.", "warning");
+						return;
+					}
+					const slug = rest[0].toLowerCase();
 					const { entries } = await store.loadAll();
 					const entry = entries.find((e) => e.slug === slug);
 					if (!entry) {
-						ctx.ui.notify(`No active entry "${slug ?? ""}". Archived entries: /memory restore.`, "warning");
+						ctx.ui.notify(`No active entry "${slug}". Archived entries: /memory restore.`, "warning");
 						return;
 					}
+					const origin: string[] = [];
+					if (entry.handWritten) origin.push("written by hand");
+					else if (entry.handEdited) origin.push("edited by hand");
 					const notes = [
 						`${entry.scope} · ${entry.kind} · ${entry.status}${entry.pendingReason ? ` (${entry.pendingReason})` : ""} · ${describeEnd(entry)} · renewals ${entry.renewals}`,
 						...(entry.condition ? [`until ${entry.condition}`] : []),
 						...(entry.paths ? [`paths ${entry.paths.join(", ")}`] : []),
-						...(entry.handWritten ? ["written by hand"] : entry.handEdited ? ["edited by hand"] : []),
+						...origin,
 						...entry.evidence.map((ev) => `${ev.via}${ev.at ? ` ${new Date(ev.at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}` : ""}: "${ev.quote}"${ev.replyTo ? ` (answering: ${ev.replyTo})` : ""}`),
 					];
 					deps.show(ctx, { glyph: "◆", tone: "accent", headline: `${entry.scope} memory · ${store.displayPath(entry.path)}`, body: entry.body, notes });

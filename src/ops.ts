@@ -41,6 +41,8 @@ export interface MemoryDisplay {
 	body?: string;
 	/** Dim lines after the body. */
 	notes?: string[];
+	/** Show body and notes without expanding. Set for output the user asked for with a command. */
+	open?: boolean;
 }
 
 export interface OpResult {

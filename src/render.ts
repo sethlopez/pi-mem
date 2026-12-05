@@ -6,12 +6,12 @@ import type { MemoryDisplay } from "./ops.ts";
 
 export function renderDisplay(display: MemoryDisplay, theme: Theme, expanded: boolean): Text {
 	const prominent = display.glyph === "◆" || display.glyph === "◇";
-	const color = display.tone === "warning" ? "warning" : display.tone === "accent" ? "accent" : "dim";
+	const color = display.tone;
 	const lines: string[] = [];
 	const head = `${display.glyph} ${display.headline}`;
 	lines.push(prominent ? theme.fg(color, theme.bold(head)) : theme.fg(color, head));
-	// Prominent results always show the injected text. Dim ones show detail only when expanded.
-	if (prominent || expanded) {
+	// Prominent results and command output always show detail. Other dim ones show it only when expanded.
+	if (prominent || display.open || expanded) {
 		if (display.body) for (const line of display.body.split("\n")) lines.push(`  ${line}`);
 		for (const note of display.notes ?? []) lines.push(theme.fg("dim", `  ${note}`));
 	}
