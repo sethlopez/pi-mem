@@ -99,7 +99,8 @@ interface ChangeSource {
  * review changes are not applied automatically, or it is a met condition. Waits in the digest.
  */
 export type HeldChange =
-	| (ChangeSource & { kind: "merge"; keep: string; drop: string[]; text?: string })
+	/** `reason`: a new `why` for the kept entry, written with the merge. */
+	| (ChangeSource & { kind: "merge"; keep: string; drop: string[]; text?: string; reason?: string })
 	| (ChangeSource & { kind: "contradiction"; older: string; newer: string })
 	/** `from` is the hash of the body the rewrite was proposed for; a changed body makes it stale. */
 	| (ChangeSource & { kind: "drift"; slug: string; from: string; text: string })
@@ -113,9 +114,11 @@ export type HeldChange =
 	 */
 	| (ChangeSource & { kind: "promote"; slug: string; target: string; text?: string; heading?: string; from: string })
 	/** Promotion from project to global. `found`: other projects holding the same entry, when code found it. */
-	| (ChangeSource & { kind: "global"; slug: string; found?: string[] });
+	| (ChangeSource & { kind: "global"; slug: string; found?: string[] })
+	/** A reason for an entry that has none. `text` is the new `why`; `ChangeSource.why` stays the model's reason for proposing it. */
+	| (ChangeSource & { kind: "why"; slug: string; text: string });
 
-export const HELD_CHANGE_KINDS = ["merge", "contradiction", "drift", "trim", "condition", "promote", "global"] as const;
+export const HELD_CHANGE_KINDS = ["merge", "contradiction", "drift", "trim", "condition", "promote", "global", "why"] as const;
 
 /** A held change's identity, for snoozes and deduplication. */
 export function heldChangeKey(c: HeldChange): string {

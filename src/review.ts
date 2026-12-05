@@ -13,15 +13,15 @@ import { join } from "node:path";
 import type { Entry, Kind, Scope } from "./entry.ts";
 import { appendJsonLine, atomicCreate, atomicWrite, readJsonLines, readText, tryLock } from "./fsutil.ts";
 import { DEFAULT_SCOPE_BUDGET_BYTES } from "./block.ts";
-import { applyChange, bodyFingerprint, changeSlugs, needsUser, orderContradiction, overCap, staleReason } from "./changes.ts";
-import { prepareEntry, type RememberParams } from "./ops.ts";
+import { applyChange, bodyFingerprint, changeSlugs, needsUser, orderContradiction, overCap, quotesSinceRevised, staleReason } from "./changes.ts";
+import { checkWhy, prepareEntry, type RememberParams } from "./ops.ts";
 import { checkPromotionText, projectBoundPaths, promotionTarget } from "./promote.ts";
 import { checkSkill, existingSkills, MIN_SKILL_SESSIONS, skillSessionCount } from "./skills.ts";
 import { type BranchEntry, messageText, typedMessageIds, verifyQuote } from "./quote.ts";
 import { loadSession } from "./sessionfile.ts";
 import { type Counters, type HeldChange, heldChangeKey, type ReviewedSession, type Store } from "./store.ts";
 import { iso, mayRenew, parseIso, renew, stamp } from "./time.ts";
-import { sha256, updateEntryText } from "./entry.ts";
+import { cleanWhy, parseEntry, sha256, updateEntryText } from "./entry.ts";
 
 /** A review run can wait on slow model calls, so its lock is stale only after six hours or a dead process. */
 const REVIEW_LOCK_STALE_MS = 6 * 3_600_000;
@@ -77,9 +77,11 @@ export interface ReviewFeatures {
 	conditions: boolean;
 	/** An active project entry exists: promotions and moves to global. */
 	promotions: boolean;
+	/** An active entry has no reason: reasons. */
+	reasons: boolean;
 }
 
-export const ALL_FEATURES: ReviewFeatures = { renewals: true, pairs: true, drift: true, trims: true, conditions: true, promotions: true };
+export const ALL_FEATURES: ReviewFeatures = { renewals: true, pairs: true, drift: true, trims: true, conditions: true, promotions: true, reasons: true };
 
 /** The features the stored entries allow. */
 export function reviewFeatures(entries: Entry[], overflow: ReadonlySet<string>): ReviewFeatures {
@@ -92,8 +94,11 @@ export function reviewFeatures(entries: Entry[], overflow: ReadonlySet<string>):
 		trims: overflow.size > 0,
 		conditions: entries.some((e) => !!e.condition),
 		promotions: entries.some((e) => e.scope === "project" && e.status === "active"),
+		reasons: entries.some((e) => e.status === "active" && !e.why),
 	};
 }
+
+const REASON_RULE = "reason: optional, why the user wants the entry, one sentence under 140 characters. Only when the session makes it clear. State the cause, not the rule.";
 
 const QUOTE_RULE = "quote is the user's exact words: one contiguous span of one typed user message, copied character for character, at most 500 characters, no ellipses.";
 
@@ -103,11 +108,11 @@ const QUOTE_RULE = "quote is the user's exact words: one contiguous span of one 
  */
 export function reviewSystem(f: ReviewFeatures = ALL_FEATURES): string {
 	const kinds: string[] = [
-		'entries: [{"title","text","quote","message","kind":"instruction|preference|fact|lesson","scope":"project|global","until","condition","paths":[]}] — instructions or preferences the user scoped beyond the task ("from now on", "always", "never", "in this repo", "until Friday", or a standing rule) that no entry holds yet. Only from user messages marked typed. text is the rule as it should be followed, at most 600 characters, no broader than the quote. message is the quoted message\'s id. scope is global only if the user said it applies everywhere. until only if the user gave an end (3d, 2w, 1m, a weekday, a date, or permanent for "always"/"from now on"); condition for an end that is an event.',
+		'entries: [{"title","text","quote","message","kind":"instruction|preference|fact|lesson","scope":"project|global","until","condition","paths":[],"reason"}] — instructions or preferences the user scoped beyond the task ("from now on", "always", "never", "in this repo", "until Friday", or a standing rule) that no entry holds yet. Only from user messages marked typed. text is the rule as it should be followed, at most 600 characters, no broader than the quote. message is the quoted message\'s id. scope is global only if the user said it applies everywhere. until only if the user gave an end (3d, 2w, 1m, a weekday, a date, or permanent for "always"/"from now on"); condition for an end that is an event.',
 	];
 	if (f.renewals) kinds.push('renewals: [{"slug"}] — entries the session followed, cited or not.');
 	if (f.pairs) {
-		kinds.push('merges: [{"keep","drop":[],"text"}] — entries that say the same thing. text, optional, is a new body for keep covering all of them, no broader than what the user said.');
+		kinds.push('merges: [{"keep","drop":[],"text","reason"}] — entries that say the same thing. text, optional, is a new body for keep covering all of them, no broader than what the user said. reason, optional, combines their reasons.');
 		kinds.push('contradictions: [{"a","b"}] — two entries that cannot both be followed. Code keeps the one said last.');
 	}
 	if (f.drift) kinds.push('drift: [{"slug","text"}] — an entry whose text says more than, or differs from, its quotes. text is the corrected body.');
@@ -117,6 +122,7 @@ export function reviewSystem(f: ReviewFeatures = ALL_FEATURES): string {
 		kinds.push('promotions: [{"slug","target","heading","text"}] — project entries the user said belong in the repository\'s instructions for every contributor. target is AGENTS.md or a .md file under docs/, relative to the repository root. heading, optional, is an existing section. text, optional, replaces the entry\'s text for that file.');
 		kinds.push('global: [{"slug"}] — project entries the user said apply in every project.');
 	}
+	if (f.reasons) kinds.push('reasons: [{"slug","reason"}] — entries listed without a why whose reason the session makes clear.');
 	kinds.push('skills: [{"name","description","steps","scope","same"}] — a multi-step procedure the user walked the assistant through and will likely repeat (a release, a deploy, a migration). name is lowercase-with-dashes. description says what it does and when to use it. steps is markdown instructions for an agent, from what the user asked for, not what the assistant improvised. same names a held skill this repeats. Never one already written.');
 	return [
 		"You review one past coding-agent session for a private memory store. Reply with one JSON object and nothing else. Most sessions need nothing: reply {}.",
@@ -126,6 +132,7 @@ export function reviewSystem(f: ReviewFeatures = ALL_FEATURES): string {
 		"Keys you may use, each a list. Every item may add \"why\": a short reason. Omit empty lists and optional fields.",
 		...kinds.map((k) => `- ${k}`),
 		"",
+		REASON_RULE,
 		QUOTE_RULE,
 	].join("\n");
 }
@@ -192,11 +199,15 @@ export function transcriptText(branch: BranchEntry[], maxChars: number): { text:
 }
 
 function describeEntry(e: Entry, inBlock: boolean, over: boolean): string {
-	const quotes = e.evidence.filter((ev) => ev.via !== "manual").map((ev) => `"${cut(oneLine(ev.quote), 160)}"`);
+	// Quotes from before a revision no longer describe the entry, so the model does not see them.
+	const quotes = quotesSinceRevised(e).map((ev) => `"${cut(oneLine(ev.quote), 160)}"`);
 	const meta = [e.scope, e.kind, e.status, inBlock ? "in this session's prompt" : "not in this session's prompt"];
 	if (e.condition) meta.push(`until ${oneLine(e.condition)}`);
+	if (e.revised) meta.push(`revised by the user ${e.revised.slice(0, 10)}`);
 	if (over) meta.push("over the prompt budget");
-	return `- ${e.slug} (${meta.join(", ")}): ${oneLine(e.body)}${quotes.length > 0 ? `\n  user said: ${quotes.join("; ")}` : ""}`;
+	// Entries without a reason say nothing: the reasons kind asks about entries "listed without a why".
+	const why = e.why ? `\n  why: ${oneLine(e.why)}` : "";
+	return `- ${e.slug} (${meta.join(", ")}): ${oneLine(e.body)}${why}${quotes.length > 0 ? `\n  user said: ${quotes.join("; ")}` : ""}`;
 }
 
 export interface PromptSkills {
@@ -243,6 +254,9 @@ export interface EntryProposal {
 	until?: string;
 	condition?: string;
 	paths?: string[];
+	/** The entry's own reason, stored as its `why`. */
+	reason?: string;
+	/** The model's reason for proposing it. Never stored on the entry. */
 	why?: string;
 }
 
@@ -255,6 +269,13 @@ export interface MergeProposal {
 	keep: string;
 	drop: string[];
 	text?: string;
+	reason?: string;
+	why?: string;
+}
+
+export interface ReasonProposal {
+	slug: string;
+	reason: string;
 	why?: string;
 }
 
@@ -314,6 +335,7 @@ export interface Proposals {
 	conditions?: ConditionProposal[];
 	promotions?: PromotionProposal[];
 	global?: GlobalProposal[];
+	reasons?: ReasonProposal[];
 	skills?: SkillProposal[];
 }
 
@@ -345,6 +367,7 @@ export function parseProposals(reply: string): Proposals {
 			...(str(e.until) ? { until: str(e.until) } : {}),
 			...(str(e.condition) ? { condition: str(e.condition) } : {}),
 			...(paths && paths.length > 0 ? { paths } : {}),
+			...(str(e.reason) ? { reason: str(e.reason) } : {}),
 			...(str(e.why) ? { why: str(e.why) } : {}),
 		});
 	}
@@ -359,7 +382,7 @@ export function parseProposals(reply: string): Proposals {
 	const merges = list(raw.merges).flatMap((m): MergeProposal[] => {
 		const keep = slug(m.keep);
 		const drop = [...new Set((Array.isArray(m.drop) ? m.drop : [m.drop]).map(slug).filter((d): d is string => !!d && d !== keep))];
-		return keep && drop.length > 0 ? [{ keep, drop, ...(str(m.text) ? { text: str(m.text) } : {}), ...why(m) }] : [];
+		return keep && drop.length > 0 ? [{ keep, drop, ...(str(m.text) ? { text: str(m.text) } : {}), ...(str(m.reason) ? { reason: str(m.reason) } : {}), ...why(m) }] : [];
 	});
 	const contradictions = list(raw.contradictions).flatMap((c): ContradictionProposal[] => {
 		const a = slug(c.a);
@@ -389,6 +412,11 @@ export function parseProposals(reply: string): Proposals {
 		const s = slug(g.slug);
 		return s ? [{ slug: s, ...why(g) }] : [];
 	});
+	const reasons = list(raw.reasons).flatMap((r): ReasonProposal[] => {
+		const s = slug(r.slug);
+		const reason = str(r.reason);
+		return s && reason ? [{ slug: s, reason, ...why(r) }] : [];
+	});
 	const skills = list(raw.skills).flatMap((k): SkillProposal[] => {
 		const name = slug(k.name);
 		const description = str(k.description);
@@ -400,6 +428,7 @@ export function parseProposals(reply: string): Proposals {
 	if (skills.length > 0) out.skills = skills;
 	if (promotions.length > 0) out.promotions = promotions;
 	if (global.length > 0) out.global = global;
+	if (reasons.length > 0) out.reasons = reasons;
 	if (merges.length > 0) out.merges = merges;
 	if (contradictions.length > 0) out.contradictions = contradictions;
 	if (drift.length > 0) out.drift = drift;
@@ -521,7 +550,10 @@ async function applyProposals(ctx: ApplyContext, session: string, branch: Branch
 	journal?.beginSession();
 	const info = { sessionId: session, branch, contextFiles: ctx.contextFiles };
 	for (const p of proposals.entries) {
-		const params: RememberParams = { ...p, distinct: false };
+		// The proposal's `why` is the model's reason for proposing it; only `reason` becomes the entry's why.
+		// A reason that fails its checks is dropped, not the entry.
+		const { why: _proposalWhy, reason, message: _message, ...rest } = p;
+		const params: RememberParams = { ...rest, ...(reason && !checkWhy(reason) ? { why: reason } : {}), distinct: false };
 		const entries = (await store.loadAll()).entries;
 		const prepared = await prepareEntry(store, info, params, ctx.now, {
 			via: "review",
@@ -650,7 +682,12 @@ function proposedChanges(proposals: Proposals, session: string, base: Date, bran
 	const changes: HeldChange[] = [];
 	const skipped: AppliedChange[] = [];
 	const skip = (slug: string, reason: string) => skipped.push({ session, kind: "skipped", slug, body: bySlug.get(slug)?.body ?? slug, reason });
-	for (const m of proposals.merges ?? []) changes.push({ kind: "merge", keep: m.keep, drop: m.drop, ...(m.text ? { text: m.text } : {}), ...src(m.why) });
+	for (const m of proposals.merges ?? []) {
+		const badReason = checkWhy(m.reason);
+		if (badReason) skip(m.keep, `merge reason dropped: ${badReason}`);
+		const reason = badReason ? undefined : cleanWhy(m.reason);
+		changes.push({ kind: "merge", keep: m.keep, drop: m.drop, ...(m.text ? { text: m.text } : {}), ...(reason ? { reason } : {}), ...src(m.why) });
+	}
 	for (const c of proposals.contradictions ?? []) {
 		const a = bySlug.get(c.a);
 		const b = bySlug.get(c.b);
@@ -668,8 +705,9 @@ function proposedChanges(proposals: Proposals, session: string, base: Date, bran
 			continue;
 		}
 		// Drift is measured against the user's words; an entry without any has nothing to drift from.
-		if (!e.evidence.some((ev) => ev.via !== "manual")) {
-			skip(d.slug, "the entry has no quotes to compare against");
+		// A revision is the user's newest word, so only quotes after it count.
+		if (quotesSinceRevised(e).length === 0) {
+			skip(d.slug, e.revised ? "the user revised the entry after its quotes" : "the entry has no quotes to compare against");
 			continue;
 		}
 		changes.push({ kind: "drift", slug: d.slug, from: bodyFingerprint(e), text: d.text, ...src(d.why) });
@@ -717,6 +755,23 @@ function proposedChanges(proposals: Proposals, session: string, base: Date, bran
 			continue;
 		}
 		changes.push({ kind: "global", slug: g.slug, ...src(g.why) });
+	}
+	for (const r of proposals.reasons ?? []) {
+		const e = bySlug.get(r.slug);
+		if (!e || e.status !== "active") {
+			skip(r.slug, "no active entry by that name");
+			continue;
+		}
+		if (e.why) {
+			skip(r.slug, "the entry already has a reason");
+			continue;
+		}
+		const bad = checkWhy(r.reason);
+		if (bad) {
+			skip(r.slug, `reason not added: ${bad}`);
+			continue;
+		}
+		changes.push({ kind: "why", slug: r.slug, text: cleanWhy(r.reason) as string, ...src(r.why) });
 	}
 	return { changes, skipped };
 }
@@ -1000,7 +1055,27 @@ export interface UndoResult {
 	restored: string[];
 	/** Repository files left as they are: changed since the run wrote them. */
 	kept: string[];
+	/** Entries left as they are: the user revised them after the run. */
+	revised: string[];
 	sessions: number;
+}
+
+/** Entry files the run backed up that the user revised after the run started: undo keeps the revision. */
+async function revisedSince(lines: JournalLine[]): Promise<string[]> {
+	const start = lines.find((l): l is Extract<JournalLine, { type: "start" }> => l.type === "start");
+	const since = parseIso(start?.at)?.getTime() ?? Number.POSITIVE_INFINITY;
+	const out: string[] = [];
+	for (const path of new Set(lines.flatMap((l) => (l.type === "backup" && l.path.endsWith(".md") ? [l.path] : [])))) {
+		const text = await readText(path);
+		if (text === undefined) continue;
+		try {
+			const revised = parseIso(parseEntry(text, path, "project").revised)?.getTime();
+			if (revised !== undefined && revised >= since) out.push(path);
+		} catch {
+			// Not an entry file, or unreadable: undo handles it as before.
+		}
+	}
+	return out;
 }
 
 /**
@@ -1009,10 +1084,10 @@ export interface UndoResult {
  * earlier runs, newest first.
  */
 export async function undoReview(store: Store, now = new Date()): Promise<UndoResult> {
-	if (!store.projectId) return { ok: false, reason: "there is no project here", restored: [], kept: [], sessions: 0 };
-	if (store.readOnlyFormat) return { ok: false, reason: "memory is read-only", restored: [], kept: [], sessions: 0 };
+	if (!store.projectId) return { ok: false, reason: "there is no project here", restored: [], kept: [], revised: [], sessions: 0 };
+	if (store.readOnlyFormat) return { ok: false, reason: "memory is read-only", restored: [], kept: [], revised: [], sessions: 0 };
 	const lock = await tryLock(store.reviewLockPath(), 0, REVIEW_LOCK_STALE_MS);
-	if (!lock) return { ok: false, reason: "a review of this project is running", restored: [], kept: [], sessions: 0 };
+	if (!lock) return { ok: false, reason: "a review of this project is running", restored: [], kept: [], revised: [], sessions: 0 };
 	try {
 		for (const name of (await runDirs(store)).reverse()) {
 			const journal = new Journal(join(store.reviewRunsDir(), name));
@@ -1030,8 +1105,10 @@ export async function undoReview(store: Store, now = new Date()): Promise<UndoRe
 				const now = await readText(path);
 				if ((now === undefined ? "gone" : sha256(now)) !== hash) kept.push(path);
 			}
+			let revised: string[] = [];
 			try {
-				restored = await restoreBackups(journal.dir, lines.filter((l): l is Extract<JournalLine, { type: "backup" }> => l.type === "backup"), new Set(kept));
+				revised = await revisedSince(lines);
+				restored = await restoreBackups(journal.dir, lines.filter((l): l is Extract<JournalLine, { type: "backup" }> => l.type === "backup"), new Set([...kept, ...revised]));
 			} finally {
 				await scopes.release();
 			}
@@ -1040,9 +1117,9 @@ export async function undoReview(store: Store, now = new Date()): Promise<UndoRe
 			await store.addCounters(back);
 			if (!lines.some((l) => l.type === "end")) await journal.write({ type: "end", at: iso(now) });
 			await journal.write({ type: "undone", at: iso(now) });
-			return { ok: true, run: name, restored, kept, sessions: done.length };
+			return { ok: true, run: name, restored, kept, revised, sessions: done.length };
 		}
-		return { ok: false, reason: "no review run to undo", restored: [], kept: [], sessions: 0 };
+		return { ok: false, reason: "no review run to undo", restored: [], kept: [], revised: [], sessions: 0 };
 	} finally {
 		await lock.release();
 	}

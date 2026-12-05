@@ -7,6 +7,7 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { minimatch } from "minimatch";
+import { whyLine } from "./block.ts";
 import type { Entry, Scope } from "./entry.ts";
 
 export const DELIVERED_ENTRY = "pi-mem/delivered";
@@ -32,7 +33,7 @@ export function scopedEntry(entry: Entry): ScopedEntry | undefined {
 	if (entry.condition) meta.push(`until ${entry.condition.replace(/\s+/g, " ").trim()}`);
 	meta.push(`applies to ${entry.paths.join(", ")}`);
 	const body = entry.body.trim().replace(/\n/g, "\n  ");
-	return { slug: entry.slug, scope: entry.scope, paths: entry.paths, text: `- [${entry.slug}] (${meta.join("; ")})${entry.truncated ? " [truncated]" : ""}\n  ${body}` };
+	return { slug: entry.slug, scope: entry.scope, paths: entry.paths, text: `- [${entry.slug}] (${meta.join("; ")})${entry.truncated ? " [truncated]" : ""}\n  ${body}${whyLine(entry)}` };
 }
 
 /** The text appended to a tool result for the entries it delivers. */

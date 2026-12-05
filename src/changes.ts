@@ -8,9 +8,9 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { buildBlock } from "./block.ts";
-import { type Entry, type Evidence, MAX_BODY_CHARS, type Scope, sha256, trimEvidence, updateEntryText } from "./entry.ts";
+import { cleanWhy, type Entry, entryHash, type Evidence, MAX_BODY_CHARS, type Scope, sha256, trimEvidence, updateEntryText } from "./entry.ts";
 import { atomicCreate, atomicWrite, readText } from "./fsutil.ts";
-import { archive } from "./ops.ts";
+import { archive, checkWhy } from "./ops.ts";
 import { checkPromotionText, projectBoundPaths, promotionTarget, targetBlocked, writePromotion } from "./promote.ts";
 import { checkStoredText } from "./safety.ts";
 import type { HeldChange, Store } from "./store.ts";
@@ -47,10 +47,16 @@ export function changeSlugs(c: HeldChange): string[] {
 	}
 }
 
-/** When the user last said an entry: its newest evidence time, else when it was created. */
+/** When the user last said an entry: its newest evidence time or revision, else when it was created. */
 export function lastSaid(entry: Entry): number {
 	const times = entry.evidence.flatMap((e) => (e.at && e.via !== "manual" ? [parseIso(e.at)?.getTime() ?? 0] : []));
-	return Math.max(0, ...times, parseIso(entry.created)?.getTime() ?? 0);
+	return Math.max(0, ...times, parseIso(entry.created)?.getTime() ?? 0, parseIso(entry.revised)?.getTime() ?? 0);
+}
+
+/** Quotes the user said after the entry's last revision: what drift may compare the entry against. */
+export function quotesSinceRevised(entry: Entry): Evidence[] {
+	const revised = parseIso(entry.revised)?.getTime();
+	return entry.evidence.filter((ev) => ev.via !== "manual" && (revised === undefined || (parseIso(ev.at)?.getTime() ?? 0) > revised));
 }
 
 /** Puts a contradiction's pair in order: the entry the user said last wins. */
@@ -87,7 +93,7 @@ export function needsUser(c: HeldChange, bySlug: Map<string, Entry>): string | u
 			const losing = c.drop.map(get).filter((e): e is Entry => !!e && hand(e));
 			if (losing.length > 0) return `${losing.map((e) => e.slug).join(", ")} ${losing.length === 1 ? "was" : "were"} written or edited by hand`;
 			const keep = get(c.keep);
-			if (c.text && keep && hand(keep)) return `${keep.slug} was written or edited by hand and the merge rewrites it`;
+			if ((c.text || c.reason) && keep && hand(keep)) return `${keep.slug} was written or edited by hand and the merge rewrites it`;
 			return undefined;
 		}
 		case "contradiction": {
@@ -118,6 +124,13 @@ export function staleReason(c: HeldChange, bySlug: Map<string, Entry>): string |
 	if (c.kind === "drift" && bodyFingerprint(bySlug.get(c.slug) as Entry) !== c.from) return `${c.slug} changed since the review proposed the rewrite`;
 	if (c.kind === "promote" && bodyFingerprint(bySlug.get(c.slug) as Entry) !== c.from) return `${c.slug} changed since the review proposed the promotion`;
 	if (c.kind === "global" && bySlug.get(c.slug)?.scope !== "project") return `${c.slug} is already global`;
+	if (c.kind === "why" && bySlug.get(c.slug)?.why) return `${c.slug} already has a reason`;
+	// The user changed an entry after the session this change came from: their revision wins.
+	const proposed = parseIso(c.at)?.getTime() ?? 0;
+	for (const slug of changeSlugs(c)) {
+		const revised = parseIso(bySlug.get(slug)?.revised)?.getTime();
+		if (revised !== undefined && revised > proposed) return `${slug} was revised after the review proposed this`;
+	}
 	return undefined;
 }
 
@@ -215,8 +228,12 @@ export async function applyChange(ctx: ChangeContext, c: HeldChange): Promise<Ch
 					const bad = checkNewBody(c.text);
 					if (bad) return { ok: false, reason: bad };
 				}
+				const badWhy = checkWhy(c.reason);
+				if (badWhy) return { ok: false, reason: badWhy };
+				const why = cleanWhy(c.reason) ?? keep.why;
 				const fields: Record<string, unknown> = { evidence: mergedEvidence(keep, drops), ...mergedExpiry(keep, [keep, ...drops]) };
-				if (c.text) fields.bodyHash = sha256(c.text.trim());
+				if (why !== keep.why) fields.why = why;
+				if (c.text || why !== keep.why) fields.bodyHash = entryHash(c.text ?? keep.body, why);
 				await rewrite(ctx, keep, fields, c.text?.trim());
 				for (const d of drops) await retire(ctx, d, "merged");
 				return { ok: true, note: `${drops.map((d) => d.slug).join(", ")} merged into ${keep.slug}` };
@@ -230,8 +247,18 @@ export async function applyChange(ctx: ChangeContext, c: HeldChange): Promise<Ch
 				const bad = checkNewBody(c.text);
 				if (bad) return { ok: false, reason: bad };
 				const entry = get(c.slug);
-				await rewrite(ctx, entry, { bodyHash: sha256(c.text.trim()) }, c.text.trim());
+				await rewrite(ctx, entry, { bodyHash: entryHash(c.text, entry.why) }, c.text.trim());
 				return { ok: true, note: `${entry.slug} rewritten to match what you said` };
+			}
+			case "why": {
+				const bad = checkWhy(c.text);
+				const why = cleanWhy(c.text);
+				if (bad || !why) return { ok: false, reason: bad ?? "the reason is empty" };
+				const entry = get(c.slug);
+				const handEdited = hand(entry);
+				// A hand-edited entry keeps its mismatch, so later review rewrites still ask.
+				await rewrite(ctx, entry, handEdited ? { why } : { why, bodyHash: entryHash(entry.body, why) });
+				return { ok: true, note: `${entry.slug} now says why: ${why}` };
 			}
 			case "trim": {
 				const where = await retire(ctx, get(c.slug), "trimmed");

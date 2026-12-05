@@ -6,19 +6,23 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import {
+	cleanWhy,
 	dedupeKey,
 	type Entry,
+	entryHash,
 	ENTRY_FORMAT,
 	type Evidence,
 	type EntryFields,
+	fullBodyOf,
 	isValidSlug,
 	type Kind,
 	KINDS,
 	MAX_BODY_CHARS,
+	MAX_WHY_CHARS,
 	normalizeText,
+	parseEntry,
 	type Scope,
 	serializeEntry,
-	sha256,
 	slugify,
 	trimEvidence,
 	updateEntryText,
@@ -109,8 +113,17 @@ export interface RememberParams {
 	until?: string;
 	condition?: string;
 	paths?: string[];
+	why?: string;
 	renews?: string;
 	distinct?: boolean;
+}
+
+/** Why a reason cannot be stored, or undefined when it can: too long, a secret, or instructions. */
+export function checkWhy(why: string | undefined): string | undefined {
+	const w = cleanWhy(why);
+	if (!w) return undefined;
+	if (w.length > MAX_WHY_CHARS) return `why is ${w.length} characters; the limit is ${MAX_WHY_CHARS}. Say it shorter.`;
+	return checkStoredText({ why: w }, { injection: true });
 }
 
 function computeExpiry(until: string | undefined, now: Date): { expires?: string; renewable: boolean } | { error: string } {
@@ -172,6 +185,9 @@ export async function prepareEntry(
 		checkStoredText({ text: body, title: params.title, condition, paths: paths?.join("\n") }, { injection: true }) ??
 		checkStoredText({ quote: params.quote }, { injection: false });
 	if (unsafe) return fail(rejected(unsafe, body));
+	const badWhy = checkWhy(params.why);
+	if (badWhy) return fail(rejected(badWhy, body));
+	const why = cleanWhy(params.why);
 	const verified = verifyQuote(session.branch, params.quote, { sessionId: session.sessionId, via: opts.via ?? "remember", body });
 	if (!verified.ok) return fail(rejected(verified.reason, body));
 	const entries = opts.entries ?? (await store.loadAll()).entries;
@@ -231,7 +247,8 @@ export async function prepareEntry(
 		lastRenewed: created,
 		condition,
 		paths: paths && paths.length > 0 ? paths : undefined,
-		bodyHash: sha256(body),
+		why,
+		bodyHash: entryHash(body, why),
 		evidence: [verified.evidence],
 	};
 	return {
@@ -356,22 +373,36 @@ async function restate(store: Store, entries: Entry[], params: RememberParams, e
 		await lock.release();
 	}
 	const where = store.displayPath(entry.path);
+	const ignored = cleanWhy(params.why) ? " The why was not changed: a restatement never changes an entry; use revise if the user asked to change it." : "";
 	return {
 		ok: true,
-		text: `Renewed "${slug}" with the user's restatement (${note}).`,
+		text: `Renewed "${slug}" with the user's restatement (${note}).${ignored}`,
 		display: { glyph: "◆", tone: "accent", headline: `${entry.scope} memory renewed · ${where}`, body: entry.body, notes: [note] },
 	};
 }
 
 function describe(entry: Entry): string {
-	return `- ${entry.slug} (${entry.scope}, ${entry.kind}${entry.status === "pending" ? ", pending" : ""}): ${entry.body.replace(/\s+/g, " ")}`;
+	return `- ${entry.slug} (${entry.scope}, ${entry.kind}${entry.status === "pending" ? ", pending" : ""}): ${entry.body.replace(/\s+/g, " ")}${entry.why ? ` (why: ${entry.why})` : ""}`;
+}
+
+/** An entry's body with its reason line, as the user sees it. */
+export function bodyWithWhy(entry: Pick<Entry, "body" | "why">): string {
+	return entry.why ? `${entry.body.trim()}\nwhy: ${entry.why}` : entry.body.trim();
 }
 
 /**
  * Moves a file into the archive under a timestamped name, after rewriting its frontmatter.
  * `before` runs for each target path before it is written, so a review can back it up.
+ * With `keep`, the file stays where it is: the archive gets a copy of the old version.
  */
-export async function archive(store: Store, entry: Entry, changes: Record<string, unknown>, now: Date, before?: (target: string) => Promise<void>): Promise<string> {
+export async function archive(
+	store: Store,
+	entry: Entry,
+	changes: Record<string, unknown>,
+	now: Date,
+	before?: (target: string) => Promise<void>,
+	opts: { keep?: boolean } = {},
+): Promise<string> {
 	const text = await readText(entry.path);
 	if (text === undefined) throw new Error("gone");
 	const content = updateEntryText(text, changes);
@@ -380,10 +411,148 @@ export async function archive(store: Store, entry: Entry, changes: Record<string
 		const target = join(dir, `${entry.slug}.${stamp(new Date(now.getTime() + offset * 1000))}.md`);
 		await before?.(target);
 		if (await atomicCreate(target, content)) {
-			await fs.rm(entry.path, { force: true });
+			if (!opts.keep) await fs.rm(entry.path, { force: true });
 			return target;
 		}
 	}
+}
+
+export interface ReviseParams {
+	slug: string;
+	text?: string;
+	title?: string;
+	why?: string;
+	until?: string;
+	condition?: string;
+	paths?: string[];
+}
+
+const REVISE_FIELDS = ["text", "title", "why", "until", "condition", "paths"] as const;
+
+function notRevised(reason: string): OpResult {
+	return {
+		ok: false,
+		text: `Not revised: ${reason}`,
+		display: { glyph: "◇", tone: "warning", headline: `memory not revised · ${reason.split(/[.:]/)[0]}`, notes: [reason] },
+	};
+}
+
+/** One field's old and new value, for the display. */
+function changeNote(name: string, from: string | undefined, to: string | undefined): string {
+	return `${name}: ${from ?? "(none)"} → ${to ?? "(none)"}`;
+}
+
+/**
+ * Changes an entry the user asked to change. No quote and no dialog: the tool description says to
+ * use it only when the user asks. The old version goes to the archive, so restore brings it back.
+ */
+export async function revise(store: Store, params: ReviseParams, now = new Date()): Promise<OpResult> {
+	if (store.readOnlyFormat) return notRevised("memory is read-only (written by a newer version of this extension)");
+	const slug = params.slug.trim().toLowerCase();
+	const checked = checkRevision(params, now);
+	if ("error" in checked) return notRevised(checked.error);
+
+	const found = findActive((await store.loadAll()).entries, slug);
+	if (!found) {
+		const archived = (await store.loadArchiveAll()).some((a) => a.slug === slug);
+		return notRevised(archived ? `"${slug}" is archived. Restore it first if the user wants it back.` : `no entry named "${slug}". Use recall to find the slug.`);
+	}
+	const lock = await store.writeLock(found.scope);
+	try {
+		// Everything is computed from the file as it is under the lock, so a review or another session
+		// that wrote it meanwhile is never overwritten with stale fields or a stale hash.
+		const text = await readText(found.path);
+		if (text === undefined) return notRevised(`"${slug}" was just archived by another session`);
+		const entry = parseEntry(text, found.path, found.scope);
+		if (checked.body) {
+			const key = dedupeKey(checked.body);
+			const duplicate = (await store.loadAll()).entries.find((e) => e.slug !== slug && dedupeKey(e.body) === key);
+			if (duplicate) return notRevised(`entry "${duplicate.slug}" already says exactly this`);
+		}
+		const { changes, notes, nextBody, nextWhy } = revisionChanges(entry, fullBodyOf(text), params, checked, now);
+		if (notes.length === 0) {
+			return { ok: true, text: `"${slug}" already says that; nothing changed.`, display: { glyph: "○", tone: "dim", headline: `${entry.scope} memory unchanged · ${slug}`, body: bodyWithWhy(entry) } };
+		}
+		changes.revised = iso(now);
+		// New text is written by code, so it gets a fresh hash. Without one, a hand-written or
+		// hand-edited entry keeps its mark, so later review changes to it still ask the user.
+		if (checked.body !== undefined || !(entry.handWritten || entry.handEdited)) changes.bodyHash = entryHash(nextBody, nextWhy);
+		await archive(store, entry, { archived: "revised", archivedAt: iso(now) }, now, undefined, { keep: true });
+		await atomicWrite(entry.path, updateEntryText(text, changes, checked.body));
+		const where = store.displayPath(entry.path);
+		return {
+			ok: true,
+			text: `Revised "${slug}". Follow the new version now; the prompt shows it from the next session. The old version is archived; restore brings it back after a forget.`,
+			display: { glyph: "◆", tone: "accent", headline: `${entry.scope} memory revised · ${where}`, body: bodyWithWhy({ body: nextBody, why: nextWhy }), notes },
+		};
+	} finally {
+		await lock.release();
+	}
+}
+
+interface CheckedRevision {
+	body?: string;
+	title?: string;
+	condition?: string;
+	paths?: string[];
+	expiry?: { expires?: string; renewable: boolean };
+}
+
+/** The parameters checked on their own, before any entry is read. */
+function checkRevision(params: ReviseParams, now: Date): CheckedRevision | { error: string } {
+	if (!REVISE_FIELDS.some((k) => params[k] !== undefined)) return { error: `nothing to change; give at least one of ${REVISE_FIELDS.join(", ")}` };
+	const body = params.text?.trim();
+	if (params.text !== undefined && !body) return { error: "text is empty" };
+	if (body && body.length > MAX_BODY_CHARS) return { error: `text is ${body.length} characters; the limit is ${MAX_BODY_CHARS}. Say it shorter.` };
+	const title = params.title?.trim();
+	if (params.title !== undefined && !title) return { error: "title is empty" };
+	const badWhy = checkWhy(params.why);
+	if (badWhy) return { error: badWhy };
+	const condition = params.condition?.trim();
+	const paths = params.paths?.map((p) => p.trim()).filter(Boolean);
+	const unsafe = checkStoredText({ text: body, title, condition, paths: paths?.join("\n") }, { injection: true });
+	if (unsafe) return { error: unsafe };
+	if (params.until === undefined) return { body, title, condition, paths };
+	if (!params.until.trim()) return { error: "until is empty; give a duration, a weekday, a date, or permanent" };
+	const expiry = computeExpiry(params.until, now);
+	if ("error" in expiry) return { error: expiry.error };
+	return { body, title, condition, paths, expiry };
+}
+
+/** The frontmatter changes a revision makes to an entry, with one display note per changed field. */
+function revisionChanges(entry: Entry, fullBody: string, params: ReviseParams, c: CheckedRevision, now: Date) {
+	const changes: Record<string, unknown> = {};
+	const notes: string[] = [];
+	const nextBody = c.body ?? fullBody;
+	const nextWhy = params.why !== undefined ? cleanWhy(params.why) : entry.why;
+	if (c.body !== undefined && c.body !== fullBody) notes.push(changeNote("text", entry.body.trim(), c.body));
+	if (c.title !== undefined && c.title !== entry.title) {
+		changes.title = c.title;
+		notes.push(changeNote("title", entry.title, c.title));
+	}
+	if (params.why !== undefined && nextWhy !== entry.why) {
+		changes.why = nextWhy;
+		notes.push(changeNote("why", entry.why, nextWhy));
+	}
+	const condition = c.condition || undefined;
+	if (params.condition !== undefined && condition !== entry.condition) {
+		changes.condition = condition;
+		notes.push(changeNote("condition", entry.condition, condition));
+	}
+	if (params.paths !== undefined) {
+		const next = c.paths && c.paths.length > 0 ? c.paths : undefined;
+		if ((next ?? []).join("\n") !== (entry.paths ?? []).join("\n")) {
+			changes.paths = next;
+			notes.push(changeNote("paths", entry.paths?.join(", "), next?.join(", ")));
+		}
+	}
+	if (c.expiry) {
+		changes.expires = c.expiry.expires;
+		changes.renewable = c.expiry.renewable;
+		changes.lastRenewed = iso(now);
+		notes.push(changeNote("end", endsNote(entry), endsNote({ ...entry, ...c.expiry })));
+	}
+	return { changes, notes, nextBody, nextWhy };
 }
 
 export interface ForgetParams {
@@ -592,12 +761,12 @@ function localDate(value: string | undefined): string {
 function entryHits(candidates: Array<{ entry: Entry; source: RecallHit["source"]; status: string }>, store: Store, terms: string[], phrase: string): RecallHit[] {
 	const hits: RecallHit[] = [];
 	for (const { entry, source, status } of candidates) {
-		const haystack = normalizeText(`${entry.slug.replace(/-/g, " ")} ${entry.title} ${entry.body} ${entry.condition ?? ""} ${(entry.paths ?? []).join(" ")}`).toLowerCase();
+		const haystack = normalizeText(`${entry.slug.replace(/-/g, " ")} ${entry.title} ${entry.body} ${entry.why ?? ""} ${entry.condition ?? ""} ${(entry.paths ?? []).join(" ")}`).toLowerCase();
 		let score = phrase && haystack.includes(phrase) ? 5 : 0;
 		for (const t of terms) if (haystack.includes(t)) score += 1;
 		if (terms.length === 0 && !phrase) score = 1;
 		if (score === 0) continue;
-		hits.push({ source, slug: entry.slug, scope: entry.scope, path: store.displayPath(entry.path), status, snippet: entry.body, score });
+		hits.push({ source, slug: entry.slug, scope: entry.scope, path: store.displayPath(entry.path), status, snippet: bodyWithWhy(entry), score });
 	}
 	// Active entries before archived ones on equal scores.
 	const sourceRank = (h: RecallHit) => (h.source === "entry" ? 0 : 1);

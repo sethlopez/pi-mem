@@ -11,6 +11,8 @@ import { type Document, isMap, isSeq, parseDocument, YAMLMap } from "yaml";
 export const ENTRY_FORMAT = 1;
 export const MAX_BODY_CHARS = 600;
 export const MAX_SLUG_CHARS = 60;
+/** An entry's reason: one sentence, a tweet at most. */
+export const MAX_WHY_CHARS = 140;
 /** Evidence keeps its first item and the newest four. */
 export const MAX_EVIDENCE_TAIL = 4;
 
@@ -19,7 +21,7 @@ export type Kind = (typeof KINDS)[number];
 export type Scope = "global" | "project";
 export type Status = "active" | "pending";
 /** Why an entry left the store: forgotten, expired, or a review change (merged into another, superseded by a newer one, trimmed to fit, its condition met, promoted into a repository file). */
-export const ARCHIVE_REASONS = ["forgot", "expired", "merged", "superseded", "trimmed", "met", "promoted"] as const;
+export const ARCHIVE_REASONS = ["forgot", "expired", "merged", "superseded", "trimmed", "met", "promoted", "revised"] as const;
 export type ArchiveReason = (typeof ARCHIVE_REASONS)[number];
 
 export interface Evidence {
@@ -49,6 +51,10 @@ export interface Entry {
 	lastRenewed?: string;
 	condition?: string;
 	paths?: string[];
+	/** Why the user wants this: one sentence the agent inferred, at most MAX_WHY_CHARS. */
+	why?: string;
+	/** When `revise` last changed the entry at the user's request. */
+	revised?: string;
 	bodyHash?: string;
 	evidence: Evidence[];
 	archived?: ArchiveReason;
@@ -72,6 +78,18 @@ const FRONTMATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
 export function sha256(text: string): string {
 	return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
+}
+
+/** The hash code stores for an entry it wrote: the body, plus the reason when there is one. */
+export function entryHash(body: string, why?: string): string {
+	const b = body.trim();
+	return why ? sha256(`${b}\n\nwhy: ${why}`) : sha256(b);
+}
+
+/** A reason as stored: one line, trimmed. Empty is undefined. */
+export function cleanWhy(why: string | undefined): string | undefined {
+	const w = why?.replace(/\s+/g, " ").trim();
+	return w || undefined;
 }
 
 export function normalizeText(text: string): string {
@@ -101,6 +119,11 @@ export function slugify(title: string): string {
 
 export function isValidSlug(slug: string): boolean {
 	return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) && slug.length <= MAX_SLUG_CHARS;
+}
+
+/** The whole body of an entry file, not cut to MAX_BODY_CHARS: what `bodyHash` covers. */
+export function fullBodyOf(text: string): string {
+	return splitFile(text).body.trim();
 }
 
 function splitFile(text: string): { yaml: string | undefined; body: string } {
@@ -157,6 +180,9 @@ export function parseEntry(text: string, path: string, scope: Scope): Entry {
 	const renewals = Number(data.renewals ?? 0);
 	const paths = Array.isArray(data.paths) ? data.paths.map(str).filter((p): p is string => !!p) : undefined;
 	const archived = ARCHIVE_REASONS.includes(data.archived as ArchiveReason) ? (data.archived as ArchiveReason) : undefined;
+	const storedWhy = cleanWhy(str(data.why));
+	// A hand-written reason longer than the limit is cut, like a long body; the hash covers what is stored.
+	const why = storedWhy && storedWhy.length > MAX_WHY_CHARS ? storedWhy.slice(0, MAX_WHY_CHARS) : storedWhy;
 	return {
 		scope,
 		path,
@@ -173,6 +199,8 @@ export function parseEntry(text: string, path: string, scope: Scope): Entry {
 		lastRenewed: str(data.lastRenewed),
 		condition: str(data.condition),
 		paths: paths && paths.length > 0 ? paths : undefined,
+		why,
+		revised: str(data.revised),
 		bodyHash,
 		evidence: parseEvidence(data.evidence),
 		archived,
@@ -180,7 +208,7 @@ export function parseEntry(text: string, path: string, scope: Scope): Entry {
 		body,
 		truncated: fullBody.length > MAX_BODY_CHARS,
 		handWritten: bodyHash === undefined,
-		handEdited: bodyHash !== undefined && bodyHash !== sha256(fullBody),
+		handEdited: bodyHash !== undefined && bodyHash !== entryHash(fullBody, storedWhy),
 	};
 }
 
@@ -199,6 +227,8 @@ const FIELD_ORDER = [
 	"lastRenewed",
 	"condition",
 	"paths",
+	"why",
+	"revised",
 	"bodyHash",
 	"archived",
 	"archivedAt",

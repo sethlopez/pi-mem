@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { digestItemLines } from "../src/digest.ts";
 import { applyDigest, collectDigest, type DigestItem } from "../src/digestitems.ts";
-import { restore } from "../src/ops.ts";
+import { restore, revise } from "../src/ops.ts";
 import { insertPromotion, promotionTarget } from "../src/promote.ts";
 import { checkSkill, skillDirs, skillPath, skillText } from "../src/skills.ts";
-import { sha256 } from "../src/entry.ts";
+import { entryHash, sha256 } from "../src/entry.ts";
 import { markerHash } from "../src/quote.ts";
 import { relink, relinkCandidate } from "../src/relink.ts";
 import { type AskModel, eligibleSessions, parseProposals, REVIEW_SYSTEM, reviewFeatures, reviewPrompt, reviewSystem, runReview, transcriptText, undoReview } from "../src/review.ts";
@@ -646,6 +646,136 @@ describe("review changes", () => {
 		assert.deepEqual(await collectDigest(store, NOW), []);
 		await applyDigest(store, [], new Set(), { now: NOW });
 		assert.deepEqual((await store.readDigest()).changes, []);
+	});
+
+	it("stores a new entry's reason, never the proposal's why, and drops a reason that fails its checks", async () => {
+		const { store, sessions } = setup();
+		oneSession(store, sessions);
+		const base = { title: "Use pnpm", text: "Use pnpm, not npm, in this repo.", quote: "from now on always use pnpm in this repo, never npm" };
+		await runReview(store, reviewOpts(fakeAsk([reply({ entries: [{ ...base, reason: "The lockfile is pnpm-lock.yaml.", why: "the user scoped it with from now on" }] })])));
+		const e = (await store.loadAll()).entries[0];
+		assert.equal(e?.why, "The lockfile is pnpm-lock.yaml.");
+		assert.equal(e?.handEdited, false);
+
+		const other = setup();
+		oneSession(other.store, other.sessions);
+		await runReview(other.store, reviewOpts(fakeAsk([reply({ entries: [{ ...base, reason: "x".repeat(141), why: "y".repeat(300) }] })])));
+		const saved = (await other.store.loadAll()).entries[0];
+		assert.equal(saved?.slug, "use-pnpm");
+		assert.equal(saved?.why, undefined);
+	});
+
+	it("adds a reason to an entry without one, journaled; undo removes it", async () => {
+		const { store, sessions } = setup();
+		put(store, "use-pnpm", "Use pnpm.", { quote: "use pnpm" });
+		oneSession(store, sessions);
+		const before = readFileSync(store.entryPath("project", "use-pnpm"), "utf8");
+		const ask = fakeAsk([reply({ reasons: [{ slug: "use-pnpm", reason: "The lockfile is pnpm-lock.yaml.", why: "the user explained it" }] })]);
+		const r = await runReview(store, reviewOpts(ask));
+		// An entry without a reason adds no line to the review prompt.
+		assert.match(ask.prompts[0] ?? "", /: Use pnpm\.\n {2}user said: "use pnpm"/);
+		assert.deepEqual(r.changes.map((c) => c.kind), ["changed"]);
+		const e = (await store.loadAll()).entries[0];
+		assert.equal(e?.why, "The lockfile is pnpm-lock.yaml.");
+		assert.equal(e?.handEdited, false);
+		await undoReview(store, NOW);
+		assert.equal(readFileSync(store.entryPath("project", "use-pnpm"), "utf8"), before);
+	});
+
+	it("without autoApply a reason waits in the digest; it goes stale once the entry has one", async () => {
+		const { store, sessions } = setup();
+		put(store, "use-pnpm", "Use pnpm.", { quote: "use pnpm" });
+		put(store, "tabs", "Indent with tabs.", { quote: "indent with tabs" });
+		oneSession(store, sessions);
+		const reasons = [{ slug: "use-pnpm", reason: "The lockfile is pnpm-lock.yaml." }, { slug: "tabs", reason: "The formatter is set to tabs." }];
+		const r = await runReview(store, reviewOpts(fakeAsk([reply({ reasons })]), { mode: "propose-pending" }));
+		assert.deepEqual(r.changes.map((c) => c.kind), ["held", "held"]);
+		assert.equal((await store.loadAll()).entries.find((e) => e.slug === "use-pnpm")?.why, undefined);
+		const items = await collectDigest(store, NOW);
+		const pnpm = items.find((i) => i.change?.change.kind === "why" && i.change.change.slug === "use-pnpm") as DigestItem;
+		assert.match(digestItemLines(pnpm).headline, /add a reason · project use-pnpm/);
+		assert.match(digestItemLines(pnpm).lines.join("\n"), /why: The lockfile is pnpm-lock\.yaml\./);
+		// tabs gets a reason another way first: its held change is stale.
+		const tabs = store.entryPath("project", "tabs");
+		writeFileSync(tabs, readFileSync(tabs, "utf8").replace("renewals: 1\n", "renewals: 1\nwhy: Mine.\n"));
+		await applyDigest(store, items, new Set([pnpm.key]), { now: NOW });
+		assert.equal((await store.loadAll()).entries.find((e) => e.slug === "use-pnpm")?.why, "The lockfile is pnpm-lock.yaml.");
+		assert.equal((await store.loadAll()).entries.find((e) => e.slug === "tabs")?.why, "Mine.");
+		assert.deepEqual(await collectDigest(store, NOW), []);
+	});
+
+	it("a merge writes its reason to the kept entry; without one the kept entry's reason stays", async () => {
+		const { store, sessions } = setup();
+		put(store, "use-pnpm", "Use pnpm.", { quote: "use pnpm" });
+		put(store, "pnpm-only", "Only pnpm.", { quote: "only pnpm" });
+		oneSession(store, sessions);
+		await runReview(store, reviewOpts(fakeAsk([reply({ merges: [{ keep: "use-pnpm", drop: ["pnpm-only"], reason: "The lockfile is pnpm-lock.yaml." }] })])));
+		let kept = (await store.loadAll()).entries[0];
+		assert.equal(kept?.why, "The lockfile is pnpm-lock.yaml.");
+		assert.equal(kept?.handEdited, false);
+
+		const other = setup();
+		put(other.store, "use-pnpm", "Use pnpm.", { quote: "use pnpm" });
+		put(other.store, "pnpm-only", "Only pnpm.", { quote: "only pnpm" });
+		const path = other.store.entryPath("project", "use-pnpm");
+		writeFileSync(path, readFileSync(path, "utf8").replace(/bodyHash: .*\n/, `why: Fewer lockfiles.\nbodyHash: ${entryHash("Use pnpm.", "Fewer lockfiles.")}\n`));
+		oneSession(other.store, other.sessions);
+		await runReview(other.store, reviewOpts(fakeAsk([reply({ merges: [{ keep: "use-pnpm", drop: ["pnpm-only"], text: "Use pnpm, never npm." }] })])));
+		kept = (await other.store.loadAll()).entries[0];
+		assert.equal(kept?.body, "Use pnpm, never npm.");
+		assert.equal(kept?.why, "Fewer lockfiles.");
+		assert.equal(kept?.handEdited, false);
+	});
+
+	it("drift keeps an entry's reason and its code-written mark; a merge reason on a hand-edited keep asks first", async () => {
+		const { store, sessions } = setup();
+		put(store, "tests", "Always run every suite.", { quote: "run the unit tests" });
+		const path = store.entryPath("project", "tests");
+		writeFileSync(path, readFileSync(path, "utf8").replace(/bodyHash: .*\n/, `why: CI is slow.\nbodyHash: ${entryHash("Always run every suite.", "CI is slow.")}\n`));
+		put(store, "mine", "Never use npm.", { hand: true });
+		put(store, "npm-never", "Do not use npm.", { quote: "do not use npm" });
+		oneSession(store, sessions);
+		const r = await runReview(store, reviewOpts(fakeAsk([reply({ drift: [{ slug: "tests", text: "Run the unit tests." }], merges: [{ keep: "mine", drop: ["npm-never"], reason: "Lockfile." }] })])));
+		assert.deepEqual(r.changes.map((c) => `${c.kind}:${c.slug}`).sort(), ["changed:tests", "held:mine"]);
+		const tests = (await store.loadAll()).entries.find((e) => e.slug === "tests");
+		assert.equal(tests?.body, "Run the unit tests.");
+		assert.equal(tests?.why, "CI is slow.");
+		assert.equal(tests?.handEdited, false);
+	});
+
+	it("undo-review keeps an entry the user revised after the run", async () => {
+		const { store, sessions } = setup();
+		put(store, "use-pnpm", "Use pnpm.", { quote: "use pnpm" });
+		oneSession(store, sessions);
+		await runReview(store, reviewOpts(fakeAsk([reply({ reasons: [{ slug: "use-pnpm", reason: "Lockfile." }] })])));
+		assert.ok((await revise(store, { slug: "use-pnpm", text: "Use pnpm, never npm." }, new Date(NOW.getTime() + 60_000))).ok);
+		const u = await undoReview(store, new Date(NOW.getTime() + 120_000));
+		assert.deepEqual(u.revised, [store.entryPath("project", "use-pnpm")]);
+		assert.equal((await store.loadAll()).entries[0]?.body, "Use pnpm, never npm.");
+	});
+
+	it("treats a revision as the user's newest word: no drift back, it wins contradictions, older held changes go stale", async () => {
+		const { store, sessions } = setup();
+		put(store, "tests", "Run the unit tests.", { quote: "run the unit tests", at: "2026-11-20T10:00:00Z" });
+		put(store, "no-tests", "Skip the tests.", { quote: "skip the tests", at: "2026-11-28T10:00:00Z" });
+		oneSession(store, sessions);
+		// A held drift from before the revision.
+		await runReview(store, reviewOpts(fakeAsk([reply({ drift: [{ slug: "tests", text: "Run the unit tests first." }] })]), { mode: "propose-pending" }));
+		assert.equal((await collectDigest(store, NOW)).length, 1);
+
+		const revisedAt = new Date("2026-12-04T10:00:00Z");
+		assert.ok((await revise(store, { slug: "tests", text: "Run every test suite before a release." }, revisedAt)).ok);
+		assert.deepEqual(await collectDigest(store, NOW), []);
+
+		// A new review: drift is skipped, and the revised entry is the newer one in a contradiction.
+		listSession(store, { session: "s2", file: writeSession(sessions, "s2", CHAT, { at: "2026-12-05T09:00:00.000Z" }), started: "2026-12-05T00:00:00Z" });
+		const ask = fakeAsk([reply({ drift: [{ slug: "tests", text: "Run the unit tests." }], contradictions: [{ a: "tests", b: "no-tests" }] })]);
+		const r = await runReview(store, reviewOpts(ask));
+		assert.doesNotMatch(ask.prompts[0] ?? "", /user said: "run the unit tests"/);
+		assert.match(r.changes.find((c) => c.kind === "skipped")?.reason ?? "", /revised the entry after its quotes/);
+		const left = (await store.loadAll()).entries;
+		assert.deepEqual(left.map((e) => e.slug), ["tests"]);
+		assert.equal(left[0]?.body, "Run every test suite before a release.");
 	});
 });
 

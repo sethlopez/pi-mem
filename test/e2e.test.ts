@@ -530,6 +530,27 @@ describe("records, transcripts, and flags", () => {
 		}
 	});
 
+	it("revise changes an entry in the TUI with no dialog, and refuses when headless", async () => {
+		const h = await createHarness();
+		try {
+			const proj = await projectDir(h);
+			seed(proj, "use-pnpm", "Use pnpm.");
+			h.respond({ tool: "revise", args: { slug: "use-pnpm", why: "The lockfile is pnpm-lock.yaml." } }, "ok");
+			await h.runtime.session.prompt("add the reason to the pnpm memory");
+			assert.ok(!toolResult(h).error, toolResult(h).text);
+			assert.match(readFileSync(join(proj, "entries", "use-pnpm.md"), "utf8"), /why: The lockfile is pnpm-lock\.yaml\./);
+
+			await h.runtime.newSession();
+			await h.bind("print");
+			h.respond({ tool: "revise", args: { slug: "use-pnpm", text: "Use npm." } }, "ok");
+			await h.runtime.session.prompt("go");
+			assert.match(toolResult(h).text, /read-only/);
+			assert.match(readFileSync(join(proj, "entries", "use-pnpm.md"), "utf8"), /Use pnpm\./);
+		} finally {
+			await h.dispose();
+		}
+	});
+
 	it("record and flag write in the TUI and refuse when headless", async () => {
 		const h = await createHarness();
 		try {

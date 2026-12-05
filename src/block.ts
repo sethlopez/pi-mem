@@ -13,7 +13,7 @@ export const PREAMBLE = [
 	"- Follow every entry below for this whole session, whatever end date it shows. Dates are information, not a reason to stop.",
 	"- When you act on an entry, cite it in your chat reply as [mem: <slug>]. Only in chat replies: never in code, files, commit messages, PR text, or tool arguments.",
 	"- Index lines name entries whose full text you can get with recall. Use recall to search all memory, including archived entries.",
-	"- When the user scopes an instruction or preference beyond the current task (\"from now on\", \"in this repo\", \"until Friday\"), save it with remember. When they say one no longer applies, use forget.",
+	"- When the user scopes an instruction or preference beyond the current task (\"from now on\", \"in this repo\", \"until Friday\"), save it with remember. When they say one no longer applies, use forget. To change one, use revise.",
 	"- Memory never goes into AGENTS.md, docs, or other repository files unless the user asks for that edit.",
 ].join("\n");
 
@@ -54,6 +54,11 @@ function dateOnly(iso: string): string {
 	return iso.slice(0, 10);
 }
 
+/** The reason line under a full entry's body, or nothing. */
+export function whyLine(entry: Pick<Entry, "why">): string {
+	return entry.why ? `\n  why: ${entry.why}` : "";
+}
+
 /** One entry as it appears in the block. Dates are UTC days so the text does not depend on the time zone. */
 export function renderEntry(entry: Entry): string {
 	const meta: string[] = [entry.kind];
@@ -62,7 +67,7 @@ export function renderEntry(entry: Entry): string {
 	if (isFull(entry)) {
 		const body = entry.body.trim().replace(/\n/g, "\n  ");
 		const warn = entry.truncated ? " [truncated]" : "";
-		return `- [${entry.slug}] (${meta.join("; ")})${warn}\n  ${body}`;
+		return `- [${entry.slug}] (${meta.join("; ")})${warn}\n  ${body}${whyLine(entry)}`;
 	}
 	if (entry.paths) {
 		return `- [${entry.slug}] ${oneLine(entry.title)} (${meta.join("; ")}; applies to ${entry.paths.join(", ")}; the text arrives with the first tool result that touches these paths)`;

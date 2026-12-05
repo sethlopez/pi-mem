@@ -102,7 +102,8 @@ export function undoDisplay(result: UndoResult, store: Store): MemoryDisplay {
 		glyph: "◆",
 		tone: "accent",
 		headline: `memory review ${result.run} undone · ${result.restored.length} ${result.restored.length === 1 ? "file" : "files"} restored`,
-		notes: [...result.restored.map((p) => store.displayPath(p)), ...result.kept.map((p) => `left as is: ${p} changed after the review wrote it; remove the promoted text by hand`), `${result.sessions} ${result.sessions === 1 ? "session" : "sessions"} back in the review queue`],
+		notes: [...result.restored.map((p) => store.displayPath(p)), ...result.kept.map((p) => `left as is: ${p} changed after the review wrote it; remove the promoted text by hand`),
+			...result.revised.map((p) => `left as is: ${store.displayPath(p)} was revised after the review`), `${result.sessions} ${result.sessions === 1 ? "session" : "sessions"} back in the review queue`],
 		open: true,
 	};
 }
@@ -124,6 +125,7 @@ const CHANGE_LABEL: Record<HeldChange["kind"], string> = {
 	condition: "condition met, archive?",
 	promote: "promote into the repository",
 	global: "move to global memory",
+	why: "add a reason",
 };
 
 /** What selecting an item does, for the dialog's hint. */
@@ -144,6 +146,7 @@ const CHANGE_MEANS: Record<HeldChange["kind"], string> = {
 	condition: "archive it",
 	promote: "write it to the file and archive the entry",
 	global: "move it to global",
+	why: "add the reason",
 };
 
 /** What selecting an item does. */
@@ -168,7 +171,7 @@ function changeLines(item: DigestItem): { headline: string; lines: string[] } {
 	const show = (role: string, slug: string) => {
 		const e = by.get(slug);
 		if (!e) return;
-		lines.push(`${role} ${slug}: ${oneLine(e.body, 160)}`, `  ${entryEvidence(e)}`);
+		lines.push(`${role} ${slug}: ${oneLine(e.body, 160)}`, ...(e.why ? [`  why: ${e.why}`] : []), `  ${entryEvidence(e)}`);
 	};
 	let target = "";
 	switch (change.kind) {
@@ -177,6 +180,7 @@ function changeLines(item: DigestItem): { headline: string; lines: string[] } {
 			show("keep", change.keep);
 			for (const d of change.drop) show("fold in", d);
 			if (change.text) lines.push(`new text: ${oneLine(change.text, 200)}`);
+			if (change.reason) lines.push(`new why: ${oneLine(change.reason, 200)}`);
 			break;
 		case "contradiction":
 			target = `${change.older} vs ${change.newer}`;
@@ -209,6 +213,11 @@ function changeLines(item: DigestItem): { headline: string; lines: string[] } {
 			show("entry", change.slug);
 			if (change.found?.length) lines.push(`the same entry is in ${change.found.length === 1 ? "project" : "projects"} ${change.found.join(", ")}`);
 			break;
+		case "why":
+			target = change.slug;
+			show("entry", change.slug);
+			lines.push(`why: ${oneLine(change.text, 200)}`);
+			break;
 	}
 	lines.push(change.session ? `from the review of session ${change.session.slice(0, 8)}, ${shortDate(change.at)}${change.why ? `: ${oneLine(change.why, 160)}` : ""}` : "found by comparing projects, no model call");
 	if (change.because) lines.push(`asks you: ${change.because}`);
@@ -232,6 +241,7 @@ export function digestItemLines(item: DigestItem): { headline: string; lines: st
 	const e = item.entry as Entry;
 	const headline = `${KIND_LABEL[item.kind]} · ${e.scope} ${e.slug}`;
 	const lines = [oneLine(e.body, 200)];
+	if (e.why) lines.push(`why: ${e.why}`);
 	const { sessions, restatements } = evidenceSummary(e);
 	const first = e.evidence.find((ev) => ev.via !== "manual");
 	const said = first ? `you said: "${oneLine(first.quote, 160)}" (session ${first.session?.slice(0, 8) ?? "?"}, ${shortDate(first.at)})` : undefined;

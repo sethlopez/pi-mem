@@ -18,7 +18,7 @@ function stringEnum<const T extends readonly string[]>(values: T, description?: 
 import { type BuiltBlock, buildBlock } from "./block.ts";
 import { DELIVERED_ENTRY, type DeliveredData, deliveredOnBranch, deliveryText, entriesForCall, type ScopedEntry, scopedEntry } from "./deliver.ts";
 import { type Entry, KINDS, type ParseError, type Scope } from "./entry.ts";
-import { citedSlugs, forget, logCitations, type MemoryDisplay, maintain, type OpResult, RECALL_SOURCES, recall, remember, renewEntry, restore, type SessionInfo } from "./ops.ts";
+import { bodyWithWhy, citedSlugs, forget, logCitations, type MemoryDisplay, maintain, type OpResult, RECALL_SOURCES, recall, remember, renewEntry, restore, revise, type SessionInfo } from "./ops.ts";
 import { flag, record } from "./records.ts";
 import { defaultSessionDir, listTranscripts, type TranscriptSource } from "./transcripts.ts";
 import { projectRoot, rootCommit } from "./project.ts";
@@ -47,6 +47,8 @@ export const COUNTED_ENTRY = COUNTED_ENTRY_TYPE;
 /** User messages a session needs before the review will read it, and before it counts. `review.minMessages` overrides it. */
 export const MIN_REVIEW_MESSAGES = 3;
 const STATUS_KEY = "pi-mem";
+/** How the model decides on an entry's reason. Shared by remember and revise. */
+const WHY_DESCRIPTION = "why: optional, one sentence on why the user wants this. Add it only when the reason is clear from the conversation; otherwise omit it. State the cause, not the rule again.";
 /** CLI flag that lets `PI_MEM_TEST_ROOT` move the memory root, for the pilot runner. */
 export const TEST_FLAG = "memory-test";
 export const TEST_ROOT_ENV = "PI_MEM_TEST_ROOT";
@@ -413,7 +415,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 		// Agent tools cannot write into the memory root. Entries without evidence are trusted as the
 		// user's own, and that trust depends on this.
 		pi.on("tool_call", (event, ctx) => {
-			const reason = "the memory directory is managed by the memory tools. Use remember, forget, or restore instead.";
+			const reason = "the memory directory is managed by the memory tools. Use remember, revise, forget, or restore instead.";
 			if (isToolCallEventType("write", event) || isToolCallEventType("edit", event)) {
 				if (underRoot(event.input.path, root, ctx.cwd)) return { block: true, reason };
 			}
@@ -454,7 +456,8 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 				"until: only what the user said: a duration (3d, 2w, 1m), a weekday (friday), a date (2026-12-18), or permanent when they said \"always\", \"from now on\", or \"until further notice\". Omit it otherwise; the entry then expires in 7 days unless it keeps being used.",
 				"condition: an end that is an event, such as \"until the fixture is fixed\".",
 				"paths: globs the entry is about, if any.",
-				"renews: the slug of an existing entry the user just restated. distinct: true when a close match is a different instruction.",
+				WHY_DESCRIPTION,
+				"renews: the slug of an existing entry the user just restated; it renews the entry and changes nothing else. distinct: true when a close match is a different instruction.",
 				"It takes effect in the next session. Keep following it in this one.",
 			].join("\n"),
 			promptSnippet: "Save an instruction or preference the user scoped beyond the current task",
@@ -467,6 +470,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 				until: Type.Optional(Type.String()),
 				condition: Type.Optional(Type.String()),
 				paths: Type.Optional(Type.Array(Type.String())),
+				why: Type.Optional(Type.String({ description: "One sentence on why the user wants this, at most 140 characters. Omit when the reason is unclear." })),
 				renews: Type.Optional(Type.String()),
 				distinct: Type.Optional(Type.Boolean()),
 			}),
@@ -481,6 +485,37 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 				return textResult(result);
 			},
 			renderCall: renderCall("saving"),
+			renderResult,
+		});
+
+		pi.registerTool({
+			name: "revise",
+			label: "Revise",
+			description: [
+				"Change a memory entry when the user asks. Never on your own initiative: tell the user instead.",
+				"Give the slug and only the fields to change. An empty why or condition, or an empty paths list, removes it. until replaces the end: a duration, weekday, date, or permanent.",
+				WHY_DESCRIPTION,
+			].join("\n"),
+			promptSnippet: "Change a memory entry when the user asks",
+			parameters: Type.Object({
+				slug: Type.String(),
+				text: Type.Optional(Type.String({ description: "The new text, at most 600 characters." })),
+				title: Type.Optional(Type.String({ description: "A new title. The slug stays." })),
+				why: Type.Optional(Type.String({ description: "One sentence, at most 140 characters. Empty removes it." })),
+				until: Type.Optional(Type.String()),
+				condition: Type.Optional(Type.String()),
+				paths: Type.Optional(Type.Array(Type.String())),
+			}),
+			executionMode: "sequential",
+			async execute(_id, params, _signal, _onUpdate, ctx) {
+				await ready;
+				const refused = headlessRefusal(ctx);
+				if (refused) return textResult(refused);
+				const result = await revise(store, params, now());
+				updateStatus(ctx);
+				return textResult(result);
+			},
+			renderCall: renderCall("revising"),
 			renderResult,
 		});
 
@@ -877,10 +912,11 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 						`${entry.scope} · ${entry.kind} · ${entry.status}${entry.pendingReason ? ` (${entry.pendingReason})` : ""} · ${describeEnd(entry)} · renewals ${entry.renewals}`,
 						...(entry.condition ? [`until ${entry.condition}`] : []),
 						...(entry.paths ? [`paths ${entry.paths.join(", ")}`] : []),
+						...(entry.revised ? [`revised ${new Date(entry.revised).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}`] : []),
 						...origin,
 						...entry.evidence.map((ev) => `${ev.via}${ev.at ? ` ${new Date(ev.at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}` : ""}: "${ev.quote}"${ev.replyTo ? ` (answering: ${ev.replyTo})` : ""}`),
 					];
-					deps.show(ctx, { glyph: "◆", tone: "accent", headline: `${entry.scope} memory · ${store.displayPath(entry.path)}`, body: entry.body, notes });
+					deps.show(ctx, { glyph: "◆", tone: "accent", headline: `${entry.scope} memory · ${store.displayPath(entry.path)}`, body: bodyWithWhy(entry), notes });
 					return;
 				}
 				case "renew": {

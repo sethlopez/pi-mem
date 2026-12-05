@@ -3,8 +3,8 @@
 Private memory for pi, per project and global. It lives under `~/.pi/agent/memory/`, never
 inside a repository, and never changes the system prompt in the middle of a conversation.
 
-Phases 1 to 4 of the design plan are built: the store, the snapshot, the `remember`, `forget`,
-`restore`, `recall`, `record`, and `flag` tools, the safety checks, the `/mem` commands,
+Phases 1 to 4 of the design plan are built: the store, the snapshot, the `remember`, `revise`,
+`forget`, `restore`, `recall`, `record`, and `flag` tools, the safety checks, the `/mem` commands,
 citation-driven renewal, path-scoped delivery through tool results, search over past session
 transcripts, and the review queue's bookkeeping. Of phase 5, the review engine is built: it saves
 missed entries, renews relied-on ones, merges duplicates, resolves contradictions, rewrites
@@ -37,6 +37,14 @@ Run `npm install` in this directory first.
   message ID, time, and hash. Doubtful quotes save the entry as `pending`, and pending entries are
   not injected. When the model calls `forget`, a dialog shows the entry and the quote, and nothing
   is archived unless the user confirms. Without a UI, the model's `forget` refuses.
+- **Reasons.** An entry may carry a `why`: one sentence, at most 140 characters, that the model
+  infers when the reason is clear and omits otherwise. It has no quote. The prompt shows it under
+  the body, so the model can apply the entry to cases the text does not name.
+- **Revise.** When you ask to change an entry, the model calls `revise` with the fields to change:
+  text, title, why, until, condition, or paths. No quote and no dialog; the tool description says
+  to use it only when you ask. The entry keeps its slug, evidence, and renewals, and the old
+  version goes to the archive as `revised`. A revision counts as your newest word: the review does
+  not rewrite it back to older quotes, and changes it proposed before the revision are dropped.
 - **Expiry.** New entries last 7 days unless the user gave an end (`3d`, `friday`, `2026-12-18`,
   `permanent`). Restating an entry renews it: 7, 14, 28, then 56 days, then permanent. Expired
   entries move to `archive/`. Nothing is deleted.
@@ -84,8 +92,8 @@ Run `npm install` in this directory first.
   contradiction (the entry you said last wins), rewriting an entry that says more than its quotes
   (drift), archiving low-value entries when a scope is over its prompt budget (trims), and
   archiving an entry whose `until` condition a typed message says is met (with that quote as
-  evidence). These apply automatically unless they would drop or rewrite an entry you wrote or
-  edited by hand, or `autoApply` is off; then they wait in the digest. Met conditions always wait.
+  evidence), and adding a reason to an entry that has none when the session makes it clear.
+  These apply automatically unless they would drop or rewrite an entry you wrote or edited by hand, or `autoApply` is off; then they wait in the digest. Met conditions always wait.
   It can also propose promoting a project entry: into `AGENTS.md` or a markdown file under
   `docs/` when you said it belongs in the repository's instructions, or to global memory when you
   said it applies everywhere. Promotions always wait in the digest. Removed entries go to the

@@ -148,9 +148,11 @@ Do not run the integration tests until the fixture is fixed.
 | `lastRenewed` | Code | Time of the last renewal, for the renewal rate limit | `created` |
 | `condition` | Model | The user's stated end condition, when it is an event, not a time | None |
 | `paths` | Model | Globs that also trigger delivery in tool results | None |
-| `bodyHash` | Code | Hash of the body as code last wrote it. A mismatch means the user edited it by hand. | None: hand-written |
+| `why` | Model | Why the user wants the entry: one sentence, at most 140 characters, inferred, no quote. Injected under the body. | None |
+| `revised` | Code | When `revise` last changed the entry at the user's request | None |
+| `bodyHash` | Code | Hash of the body, plus `why` when there is one, as code last wrote it. A mismatch means the user edited it by hand. | None: hand-written |
 | `evidence` | Code | Where the entry came from (below) | None: the user wrote the file |
-| `archived`, `archivedAt` | Code | On archived files only: `forgot` or `expired`, and when | None |
+| `archived`, `archivedAt` | Code | On archived files only: why it left (`forgot`, `expired`, a review change, or `revised` for the copy `revise` keeps), and when | None |
 
 Only the body is required. A file the user writes by hand with no frontmatter becomes a permanent instruction, named by its filename. The body is at most 600 characters. Longer bodies are rejected on write and truncated with a footer warning on load.
 
@@ -228,11 +230,12 @@ The review re-checks each item whose session file still exists by comparing `mes
 
 ## Agent tools
 
-The model gets six narrow tools. Picking a tool is the classification, so the model never decides a tier from content alone. No tool writes to the repo.
+The model gets seven narrow tools. Picking a tool is the classification, so the model never decides a tier from content alone. No tool writes to the repo.
 
 | Tool | Purpose | Writes to |
 | --- | --- | --- |
-| `remember(title, text, quote, kind, scope?, until?, condition?, paths?, renews?)` | Save an instruction or preference the user scoped beyond the current task | `entries/` |
+| `remember(title, text, quote, kind, scope?, until?, condition?, paths?, why?, renews?)` | Save an instruction or preference the user scoped beyond the current task | `entries/` |
+| `revise(slug, text?, title?, why?, until?, condition?, paths?)` | Change an entry when the user asks | The entry, plus a copy of the old version in `archive/` |
 | `record(title, body)` | Save a spike or investigation result | `records/` |
 | `recall(query, sources?, around?, include_tools?)` | Search entries, archive, records, and past transcripts | Nothing |
 | `forget(slug, quote)` | Retire an entry the user says no longer applies | Moves it to `archive/` |
@@ -254,6 +257,17 @@ The model gets six narrow tools. Picking a tool is the classification, so the mo
 - The slug must be unused in both global and project scope. A collision returns the existing entry, so the model either renews it or picks another title.
 - Before writing, code searches existing entries. Close matches come back in the result. The model then calls again with `renews: <slug>` when the user restated an existing entry. A restatement appends evidence and renews.
 - The result says the entry is active from the next session, or pending review, and why.
+- `why` is optional: one sentence, at most 140 characters, only when the reason is clear from the conversation. It has no quote and does not count toward the body-to-quote check. A restatement never changes it.
+
+**revise**
+
+Changes an entry when the user asks. No quote and no dialog: the tool description says never to use it on the model's own initiative.
+
+- Only the fields given change. An empty `why` or `condition`, or an empty `paths` list, removes the field. `until` replaces the end. A new title keeps the slug. Scope and kind never change.
+- The same limits and safety checks as `remember`. A text that exactly matches another entry is refused.
+- The entry keeps its evidence, renewals, and status; a pending entry stays pending. Code sets `revised` and recomputes `bodyHash`.
+- A copy of the old version goes to `archive/` as `revised`. `forget` then `restore` with that version brings it back.
+- The review treats a revision as the user's newest word: drift compares only against quotes newer than it, a contradiction counts it as when the user last said the entry, and a held change proposed before it is dropped.
 
 **record**
 
@@ -466,6 +480,7 @@ A crash leaves at most one session half-processed. Step 2 of the next run comple
 | Drift: a belief broader or different than its evidence | Automatically rewritten, unless `bodyHash` shows a hand edit. Then it is a digest item. |
 | Trims when a scope is over its cap | Automatically, by merging or archiving lowest-priority entries |
 | Met conditions | Digest item |
+| A `why` for an entry without one, when the session makes the reason clear | Automatically, unless `autoApply` is off. Then it is a digest item. |
 | `pending` entries | Digest item |
 | Evidence hash mismatches | Digest item |
 | Promotion to `AGENTS.md` or `docs/` | Digest item |
