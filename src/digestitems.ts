@@ -9,31 +9,41 @@
 
 import { join } from "node:path";
 import { type Entry, type Evidence, sha256, trimEvidence, updateEntryText } from "./entry.ts";
-import { atomicWrite, readText, tryLock } from "./fsutil.ts";
+import { atomicCreate, atomicWrite, readText, tryLock } from "./fsutil.ts";
 import { applyChange, changeSlugs, staleReason } from "./changes.ts";
 import { crossProjectMatches } from "./promote.ts";
+import { checkSkill, existingSkills, MIN_SKILL_SESSIONS, skillPath, skillSessionCount, skillText } from "./skills.ts";
 import { Journal, newRunName } from "./review.ts";
 import { messageTexts } from "./sessionfile.ts";
-import { type DigestState, type HeldChange, heldChangeKey, type HeldRenewal, type Store } from "./store.ts";
+import { type DigestState, type HeldChange, heldChangeKey, type HeldRenewal, type HeldSkill, type Store } from "./store.ts";
 import { DAY_MS, iso, parseIso, parseUntil, renew, RENEWAL_WINDOWS_DAYS } from "./time.ts";
 
 export const SNOOZE_DAYS = 60;
 export const EXPIRING_DAYS = 7;
 const DIGEST_LOCK_STALE_MS = 6 * 3_600_000;
 
-export type DigestKind = "pending" | "mismatch" | "renewal" | "expiring" | "change";
+export type DigestKind = "pending" | "mismatch" | "renewal" | "expiring" | "change" | "skill";
 
 export interface DigestItem {
 	/** Stable across runs: names the item in snoozes. */
 	key: string;
 	kind: DigestKind;
-	entry: Entry;
+	/** The entry the item is about. A skill item has none. */
+	entry?: Entry;
 	/** For a mismatch: the evidence item whose message changed, and the message's text now. */
 	mismatch?: { evidence: Evidence; now?: string };
 	/** For a held renewal. */
 	held?: HeldRenewal;
 	/** For a held review change: the change, and every entry it touches (`entry` is the first). */
 	change?: { change: HeldChange; entries: Entry[] };
+	/** For a skill backed by enough sessions. */
+	skill?: HeldSkill;
+}
+
+/** Scope and name of what an item is about, for summaries. */
+export function itemLabel(item: DigestItem): string {
+	if (item.skill) return `${item.skill.scope} skill ${item.skill.name}`;
+	return `${item.entry?.scope} ${item.entry?.slug}`;
 }
 
 /** Where an entry's evidence comes from: sessions and restatements, for the digest's evidence lines. */
@@ -117,6 +127,11 @@ export async function collectDigest(store: Store, now: Date): Promise<DigestItem
 		if (offered.has(key) || !entry) continue;
 		items.push({ key: `change:${key}`, kind: "change", entry, change: { change, entries: [entry] } });
 	}
+	const written = new Set((await existingSkills(store)).map((s) => s.name));
+	for (const skill of state.skills) {
+		if (skillSessionCount(skill) < MIN_SKILL_SESSIONS || written.has(skill.name)) continue;
+		items.push({ key: `skill:${skill.name}`, kind: "skill", skill });
+	}
 	const soon = now.getTime() + EXPIRING_DAYS * DAY_MS;
 	for (const entry of entries) {
 		const end = parseIso(entry.expires)?.getTime();
@@ -133,7 +148,7 @@ export async function collectDigest(store: Store, now: Date): Promise<DigestItem
 export interface DigestOutcome {
 	item: DigestItem;
 	/** What happened, for the summary. */
-	result: "accepted" | "renewed" | "kept" | "snoozed" | "dropped" | "expires" | "skipped" | "applied" | "waits";
+	result: "accepted" | "renewed" | "kept" | "snoozed" | "dropped" | "expires" | "skipped" | "applied" | "waits" | "written";
 	note?: string;
 }
 
@@ -194,11 +209,36 @@ export async function applyDigest(store: Store, items: DigestItem[], selected: R
 
 		// Expiring entries first, so a held renewal for the same entry is not applied twice.
 		// Changes last: a merge or archive may remove an entry another item renews.
-		const order: DigestKind[] = ["pending", "mismatch", "expiring", "renewal", "change"];
+		const order: DigestKind[] = ["pending", "mismatch", "expiring", "renewal", "change", "skill"];
 		const sorted = [...items].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
 		for (const item of sorted) {
 			const chosen = selected.has(item.key);
-			const { entry } = item;
+			if (item.kind === "skill") {
+				const skill = item.skill as HeldSkill;
+				if (!chosen) {
+					state.snoozed[item.key] = iso(new Date(now.getTime() + SNOOZE_DAYS * DAY_MS));
+					stateChanged = true;
+					outcomes.push({ item, result: "snoozed" });
+					continue;
+				}
+				state.skills = state.skills.filter((k) => k.name !== skill.name);
+				stateChanged = true;
+				const bad = checkSkill(skill);
+				if (bad) {
+					outcomes.push({ item, result: "skipped", note: bad });
+					continue;
+				}
+				const path = skillPath(store, skill.scope, skill.name);
+				const j = await open();
+				await j.backup("digest", path);
+				if (!(await atomicCreate(path, skillText(skill)))) {
+					outcomes.push({ item, result: "skipped", note: "a skill by that name already exists" });
+					continue;
+				}
+				outcomes.push({ item, result: "written", note: `${store.displayPath(path)}; available from the next conversation or /reload` });
+				continue;
+			}
+			const entry = item.entry as Entry;
 			if (item.kind === "pending") {
 				if (!chosen) {
 					state.snoozed[item.key] = iso(new Date(now.getTime() + SNOOZE_DAYS * DAY_MS));

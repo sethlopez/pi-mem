@@ -749,3 +749,37 @@ describe("review", () => {
 		}
 	});
 });
+
+describe("private skills", () => {
+	it("loads skills from the memory root through resources_discover, and a skill written mid-conversation waits for the next one", async () => {
+		const h = await createHarness();
+		try {
+			const proj = await projectDir(h);
+			const write = (name: string) => {
+				mkdirSync(join(proj, "skills", name), { recursive: true });
+				writeFileSync(join(proj, "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: "Use when the user asks for ${name}."\n---\n\nStep one.\n`);
+			};
+			write("cut-release");
+			await h.runtime.newSession();
+			await h.bind();
+			const prompt = h.runtime.session.systemPrompt;
+			assert.match(prompt, /<name>cut-release<\/name>/);
+			assert.match(prompt, new RegExp(join(proj, "skills", "cut-release", "SKILL.md").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+
+			// Written mid-conversation: the prompt stays the same until the next conversation.
+			await h.runtime.session.prompt("hello");
+			write("deploy-staging");
+			await h.runtime.session.prompt("again");
+			assert.equal(h.runtime.session.systemPrompt, prompt);
+			const before = h.requests.length;
+			assert.ok(before >= 2);
+			assert.doesNotMatch(JSON.stringify(h.requests.at(-1)), /deploy-staging/);
+
+			await h.runtime.newSession();
+			await h.bind();
+			assert.match(h.runtime.session.systemPrompt, /<name>deploy-staging<\/name>/);
+		} finally {
+			await h.dispose();
+		}
+	});
+});

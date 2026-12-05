@@ -133,10 +133,30 @@ export function heldChangeKey(c: HeldChange): string {
 	}
 }
 
+/** One session where the user walked through a skill's procedure. */
+export interface SkillSession {
+	session: string;
+	at: string;
+	why?: string;
+}
+
+/**
+ * A private skill the review proposed. Held until two or more sessions back it, then offered in
+ * the digest. Name, description, and body come from the newest proposal.
+ */
+export interface HeldSkill {
+	name: string;
+	description: string;
+	body: string;
+	scope: Scope;
+	sessions: SkillSession[];
+}
+
 /** A project's `digest.json`: what waits for the user besides pending entries. Written under the review lock. */
 export interface DigestState {
 	held: HeldRenewal[];
 	changes: HeldChange[];
+	skills: HeldSkill[];
 	/** Item key to the time its snooze ends. */
 	snoozed: Record<string, string>;
 	/** Evidence mismatches the user kept: item keys that are never raised again. */
@@ -374,6 +394,11 @@ export class Store {
 		return join(this.root, "projects", id, "meta.json");
 	}
 
+	/** Private skills, one directory each with a `SKILL.md`. pi learns of them through `resources_discover`. */
+	skillsDir(scope: Scope): string {
+		return join(this.scopeDir(scope), "skills");
+	}
+
 	recordsDir(): string {
 		return join(this.scopeDir("project"), "records");
 	}
@@ -434,7 +459,7 @@ export class Store {
 	}
 
 	async readDigest(): Promise<DigestState> {
-		const empty: DigestState = { held: [], changes: [], snoozed: {}, kept: [] };
+		const empty: DigestState = { held: [], changes: [], skills: [], snoozed: {}, kept: [] };
 		if (!this.projectId) return empty;
 		const text = await readText(this.digestPath());
 		if (text === undefined) return empty;
@@ -446,7 +471,10 @@ export class Store {
 			const kept = Array.isArray(raw.kept) ? raw.kept.filter((k): k is string => typeof k === "string") : [];
 			const kinds = new Set<string>(HELD_CHANGE_KINDS);
 			const changes = Array.isArray(raw.changes) ? raw.changes.filter((c) => c && kinds.has(c.kind) && typeof c.session === "string" && typeof c.at === "string") : [];
-			return { held, changes, snoozed, kept };
+			const skills = Array.isArray(raw.skills)
+				? raw.skills.filter((k) => k && isValidSlug(k.name) && typeof k.description === "string" && typeof k.body === "string" && (k.scope === "global" || k.scope === "project") && Array.isArray(k.sessions))
+				: [];
+			return { held, changes, skills, snoozed, kept };
 		} catch {
 			// Unreadable: snoozed items come back, which is safe.
 			return empty;

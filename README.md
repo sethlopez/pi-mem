@@ -8,9 +8,9 @@ Phases 1 to 4 of the design plan are built: the store, the snapshot, the `rememb
 citation-driven renewal, path-scoped delivery through tool results, search over past session
 transcripts, and the review queue's bookkeeping. Of phase 5, the review engine is built: it saves
 missed entries, renews relied-on ones, merges duplicates, resolves contradictions, rewrites
-drift, trims over-budget scopes, finds met conditions, and proposes promotions to the
-repository or to global memory, with undo. So is the digest, which holds whatever needs you.
-Private skills are not built yet.
+drift, trims over-budget scopes, finds met conditions, proposes promotions to the
+repository or to global memory, and notes procedures that could become private skills, with
+undo. So is the digest, which holds whatever needs you.
 
 ## Install
 
@@ -110,6 +110,14 @@ Run `npm install` in this directory first.
   keeps the entry as it is; entries with project-relative `paths` cannot move. The digest also
   offers global scope, without a model call, for a project entry another project holds too (the
   same text, or word sets at least half alike).
+- **Private skills.** The review notes a multi-step procedure the user walked the assistant
+  through (a release, a deploy). One session only holds it in `digest.json`; later reviews see
+  the held skills and name one when a session repeats it. Once two sessions back a skill, the
+  digest offers it with its full steps and the sessions it came from. Accepting writes
+  `projects/<id>/skills/<name>/SKILL.md` (or `global/skills/`), never into a repository. pi loads
+  these directories through `resources_discover`, so a new skill appears from the next
+  conversation or `/reload`, and the running prompt never changes. Undo removes it. Held skills
+  seen in one session are dropped after 90 days.
 - **Moved repositories.** `meta.json` records the root commit. When a new project ID has no
   memory and an old one with the same root commit points at a path that no longer exists, the
   footer says `relink?` and `/memory relink <old-path>` moves the memory over.
@@ -135,7 +143,7 @@ default model is `omlx/Qwen3.8-27B-oQ4e-mtp`, so the omlx server must be running
 | `/memory forget <slug>` | Archive an entry |
 | `/memory restore <slug> [version]` | Bring an archived entry back |
 | `/memory review` | Review unreviewed sessions with the model, apply what it finds, then show the digest |
-| `/memory digest` | Choose what to do with pending entries, changed evidence, held renewals, and entries ending soon |
+| `/memory digest` | Choose what to do with pending entries, changed evidence, held renewals and changes, promotions, skills, and entries ending soon |
 | `/memory undo-review` | Reverse the newest review run or digest not yet undone |
 | `/memory relink <old-path>` | Move a moved repository's memory to its new project ID |
 | `/memory off` / `/memory on` | Stop or resume citations, flags, and counters for this session; it leaves the review and chat search. Entries still apply. |

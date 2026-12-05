@@ -16,6 +16,7 @@ import { DEFAULT_SCOPE_BUDGET_BYTES } from "./block.ts";
 import { applyChange, bodyFingerprint, changeSlugs, needsUser, orderContradiction, overCap, staleReason } from "./changes.ts";
 import { prepareEntry, type RememberParams } from "./ops.ts";
 import { checkPromotionText, projectBoundPaths, promotionTarget } from "./promote.ts";
+import { checkSkill, existingSkills, MIN_SKILL_SESSIONS, skillSessionCount } from "./skills.ts";
 import { type BranchEntry, messageText, typedMessageIds, verifyQuote } from "./quote.ts";
 import { loadSession } from "./sessionfile.ts";
 import { type Counters, type HeldChange, heldChangeKey, type ReviewedSession, type Store } from "./store.ts";
@@ -75,12 +76,13 @@ export const REVIEW_SYSTEM = [
 	"7. conditions: entries with an end condition (until ...) that a typed user message in this session says is met. quote is the user's exact words saying so.",
 	"8. promotions: existing project entries the user said belong in the repository's own instructions, for every contributor: AGENTS.md, or a markdown file under docs/. target is the path relative to the repository root. heading is an existing section to add it under, if one fits. text is what to add, written for that file; omit it to use the entry's text.",
 	"9. global: existing project entries the user said apply in every project, not only this one.",
+	"10. skills: a multi-step procedure the user walked the assistant through in this session that they are likely to repeat: a release, a deploy, a migration, a debugging routine. name is lowercase words joined by -. description says what the skill does and when to use it. steps is the procedure as markdown instructions for an agent, taken from what the user asked for, not from what the assistant improvised. If the procedure matches a skill listed as held from earlier sessions, set same to that name. Never propose one listed as already written.",
 	"",
 	"Skip: anything that only mattered for that task, trivial or easy-to-look-up facts, raw dumps, anything the context files already say, anything an existing entry already says, and the session's flags unless the conversation shows the user meant it beyond the task. Never propose a change to an entry because of what the assistant said; only what the user said counts.",
 	"",
 	"Each new entry, and each condition, needs quote: the user's exact words, one contiguous span of one typed user message, at most 500 characters, no ellipses. Copy it character for character. text is the instruction as it should be followed, at most 600 characters, and no broader than the quote. Default scope is project; use global only when the user said it applies everywhere. until only when the user gave an end: 3d, 2w, 1m, a weekday, a date, or permanent for \"always\" or \"from now on\". condition for an end that is an event.",
 	"",
-	'Reply shape: {"entries":[{"title":"...","text":"...","quote":"...","message":"<message id>","kind":"instruction|preference|fact|lesson","scope":"project|global","until":"...","condition":"...","paths":["..."],"why":"..."}],"renewals":[{"slug":"...","why":"..."}],"merges":[{"keep":"...","drop":["..."],"text":"...","why":"..."}],"contradictions":[{"a":"...","b":"...","why":"..."}],"drift":[{"slug":"...","text":"...","why":"..."}],"trims":[{"slug":"...","why":"..."}],"conditions":[{"slug":"...","quote":"...","why":"..."}],"promotions":[{"slug":"...","target":"AGENTS.md","heading":"...","text":"...","why":"..."}],"global":[{"slug":"...","why":"..."}]}',
+	'Reply shape: {"entries":[{"title":"...","text":"...","quote":"...","message":"<message id>","kind":"instruction|preference|fact|lesson","scope":"project|global","until":"...","condition":"...","paths":["..."],"why":"..."}],"renewals":[{"slug":"...","why":"..."}],"merges":[{"keep":"...","drop":["..."],"text":"...","why":"..."}],"contradictions":[{"a":"...","b":"...","why":"..."}],"drift":[{"slug":"...","text":"...","why":"..."}],"trims":[{"slug":"...","why":"..."}],"conditions":[{"slug":"...","quote":"...","why":"..."}],"promotions":[{"slug":"...","target":"AGENTS.md","heading":"...","text":"...","why":"..."}],"global":[{"slug":"...","why":"..."}],"skills":[{"name":"...","description":"...","steps":"...","scope":"project|global","same":"...","why":"..."}]}',
 	"Omit optional fields and empty lists you do not need. With nothing to report, reply {}.",
 ].join("\n");
 
@@ -150,6 +152,11 @@ function describeEntry(e: Entry, inBlock: boolean, over: boolean): string {
 	return `- ${e.slug} (${meta.join(", ")}): ${oneLine(e.body)}${quotes.length > 0 ? `\n  user said: ${quotes.join("; ")}` : ""}`;
 }
 
+export interface PromptSkills {
+	held: ReadonlyArray<{ name: string; description: string; sessions: number }>;
+	written: ReadonlyArray<string>;
+}
+
 export interface PromptParts {
 	entries: Entry[];
 	branch: BranchEntry[];
@@ -158,6 +165,7 @@ export interface PromptParts {
 	maxChars: number;
 	/** Slugs that do not fit the prompt budget now. */
 	overflow?: ReadonlySet<string>;
+	skills?: PromptSkills;
 }
 
 export function reviewPrompt(p: PromptParts): string {
@@ -165,7 +173,9 @@ export function reviewPrompt(p: PromptParts): string {
 	const entries = p.entries.length > 0 ? p.entries.map((e) => describeEntry(e, seen.has(e.slug), p.overflow?.has(e.slug) ?? false)).join("\n") : "(none)";
 	const flags = p.flags.length > 0 ? p.flags.map((f) => `- ${f.note}${f.message ? ` (raised at user message ${f.message})` : ""}`).join("\n") : "(none)";
 	const context = p.contextFiles.length > 0 ? p.contextFiles.map((f) => `### ${f.path}\n${cut(f.content, 6_000)}`).join("\n\n") : "(none)";
-	const fixed = `## Existing memory entries\n${entries}\n\n## Flags the assistant raised in this session\n${flags}\n\n## Context files (already known; do not save what they say)\n${context}\n\n## Session transcript\n`;
+	const held = p.skills?.held.length ? p.skills.held.map((k) => `- ${k.name}: ${oneLine(k.description)} (seen in ${k.sessions} ${k.sessions === 1 ? "session" : "sessions"})`).join("\n") : "(none)";
+	const written = p.skills?.written.length ? p.skills.written.join(", ") : "(none)";
+	const fixed = `## Existing memory entries\n${entries}\n\n## Skills held from earlier sessions\n${held}\n\n## Skills already written\n${written}\n\n## Flags the assistant raised in this session\n${flags}\n\n## Context files (already known; do not save what they say)\n${context}\n\n## Session transcript\n`;
 	const { text } = transcriptText(p.branch, Math.max(2_000, p.maxChars - fixed.length));
 	return `${fixed}${text}`;
 }
@@ -234,6 +244,16 @@ export interface GlobalProposal {
 	why?: string;
 }
 
+export interface SkillProposal {
+	name: string;
+	description: string;
+	steps: string;
+	scope?: Scope;
+	/** A held skill from an earlier session this one repeats. */
+	same?: string;
+	why?: string;
+}
+
 export interface Proposals {
 	entries: EntryProposal[];
 	renewals: RenewalProposal[];
@@ -244,6 +264,7 @@ export interface Proposals {
 	conditions?: ConditionProposal[];
 	promotions?: PromotionProposal[];
 	global?: GlobalProposal[];
+	skills?: SkillProposal[];
 }
 
 function str(v: unknown): string | undefined {
@@ -318,7 +339,15 @@ export function parseProposals(reply: string): Proposals {
 		const s = slug(g.slug);
 		return s ? [{ slug: s, ...why(g) }] : [];
 	});
+	const skills = list(raw.skills).flatMap((k): SkillProposal[] => {
+		const name = slug(k.name);
+		const description = str(k.description);
+		const steps = str(k.steps);
+		if (!name || !description || !steps) return [];
+		return [{ name, description, steps, ...(k.scope === "global" || k.scope === "project" ? { scope: k.scope } : {}), ...(slug(k.same) ? { same: slug(k.same) } : {}), ...why(k) }];
+	});
 	const out: Proposals = { entries, renewals };
+	if (skills.length > 0) out.skills = skills;
 	if (promotions.length > 0) out.promotions = promotions;
 	if (global.length > 0) out.global = global;
 	if (merges.length > 0) out.merges = merges;
@@ -414,7 +443,7 @@ export type ReviewMode = "apply" | "propose-pending" | "dry-run";
 export interface AppliedChange {
 	session: string;
 	/** `changed`: a merge, contradiction, drift, trim, or condition applied. `held`: one waiting in the digest. `proposed`: one listed in a dry run. */
-	kind: "entry" | "pending" | "renewal" | "skipped" | "changed" | "held" | "proposed";
+	kind: "entry" | "pending" | "renewal" | "skipped" | "changed" | "held" | "proposed" | "skill";
 	change?: HeldChange;
 	slug?: string;
 	scope?: Scope;
@@ -507,7 +536,61 @@ async function applyProposals(ctx: ApplyContext, session: string, branch: Branch
 		changes.push({ session, kind: "renewal", slug: entry.slug, scope: entry.scope, path: entry.path, body: entry.body, reason: r.why });
 	}
 	changes.push(...(await applyEntryChanges(ctx, session, branch, proposals, base)));
+	changes.push(...(await holdSkills(ctx, session, proposals.skills ?? [], base)));
 	return changes;
+}
+
+/** A held skill seen in one session only is dropped once that session is this old. */
+const SKILL_HOLD_DAYS = 90;
+
+/**
+ * Records proposed skills in `digest.json`. A skill the session repeats (by `same` or by name)
+ * gains the session; a new one waits for a second session. Nothing is written as a skill here:
+ * only the digest does that, when the user accepts.
+ */
+async function holdSkills(ctx: ApplyContext, session: string, proposals: SkillProposal[], base: Date): Promise<AppliedChange[]> {
+	if (proposals.length === 0) return [];
+	const { store, journal } = ctx;
+	const out: AppliedChange[] = [];
+	const written = new Set((await existingSkills(store)).map((s) => s.name));
+	const digest = await store.readDigest();
+	let changed = false;
+	for (const p of proposals) {
+		const scope: Scope = p.scope === "global" ? "global" : "project";
+		const bad = checkSkill({ name: p.name, description: p.description, body: p.steps });
+		if (bad) {
+			out.push({ session, kind: "skipped", slug: p.name, body: p.description, reason: `skill not held: ${bad}` });
+			continue;
+		}
+		const name = p.same && digest.skills.some((k) => k.name === p.same) ? p.same : p.name;
+		if (written.has(name)) {
+			out.push({ session, kind: "skipped", slug: name, body: p.description, reason: "a skill by that name is already written" });
+			continue;
+		}
+		const at = iso(base);
+		const existing = digest.skills.find((k) => k.name === name);
+		let sessions = 1;
+		if (existing) {
+			if (!existing.sessions.some((s) => s.session === session)) existing.sessions.push({ session, at, ...(p.why ? { why: p.why } : {}) });
+			// The newest wording wins: it has seen the procedure most often.
+			existing.description = p.description;
+			existing.body = p.steps;
+			existing.scope = scope;
+			sessions = skillSessionCount(existing);
+		} else {
+			digest.skills.push({ name, description: p.description, body: p.steps, scope, sessions: [{ session, at, ...(p.why ? { why: p.why } : {}) }] });
+		}
+		changed = true;
+		const reason = sessions >= MIN_SKILL_SESSIONS ? `seen in ${sessions} sessions; waits in the digest` : `seen in 1 session; offered once another session repeats it`;
+		out.push({ session, kind: "skill", slug: name, scope, body: p.description, reason });
+	}
+	if (ctx.mode === "dry-run" || !changed) return out;
+	// One-session skills that never came back are dropped, so the list does not grow forever.
+	const cutoff = ctx.now.getTime() - SKILL_HOLD_DAYS * 86_400_000;
+	digest.skills = digest.skills.filter((k) => skillSessionCount(k) >= MIN_SKILL_SESSIONS || k.sessions.some((s) => (parseIso(s.at)?.getTime() ?? 0) >= cutoff));
+	await journal?.backup(session, store.digestPath());
+	await atomicWrite(store.digestPath(), store.digestText(digest));
+	return out;
 }
 
 /** The proposals that change existing entries, checked and turned into changes, in a fixed order. */
@@ -801,7 +884,12 @@ export async function runReview(store: Store, opts: ReviewOptions): Promise<Revi
 			const contextFiles = opts.contextFiles(loaded.header.cwd);
 			const entries = (await store.loadAll()).entries;
 			const over = overCap(entries, store.scopes(), budgetBytes);
-			const prompt = reviewPrompt({ entries, branch: loaded.branch, flags, contextFiles, maxChars, overflow: new Set([...over.global, ...over.project]) });
+			const digestState = await store.readDigest();
+			const skills: PromptSkills = {
+				held: digestState.skills.map((k) => ({ name: k.name, description: k.description, sessions: skillSessionCount(k) })),
+				written: (await existingSkills(store)).map((s) => s.name),
+			};
+			const prompt = reviewPrompt({ entries, branch: loaded.branch, flags, contextFiles, maxChars, overflow: new Set([...over.global, ...over.project]), skills });
 			const estimate = Math.ceil((prompt.length + REVIEW_SYSTEM.length) / CHARS_PER_TOKEN);
 			if (result.inputTokens > 0 && result.inputTokens + estimate > opts.tokenBudget) {
 				result.stoppedBy = "budget";

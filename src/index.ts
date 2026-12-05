@@ -23,6 +23,7 @@ import { flag, record } from "./records.ts";
 import { defaultSessionDir, listTranscripts, type TranscriptSource } from "./transcripts.ts";
 import { projectRoot, rootCommit } from "./project.ts";
 import { worktreeOf } from "./promote.ts";
+import { skillDirs } from "./skills.ts";
 import { type BranchEntry, INPUT_MARKER, type InputMarker, markerHash } from "./quote.ts";
 import { confirmDisplay } from "./confirm.ts";
 import { appendJsonLine } from "./fsutil.ts";
@@ -397,6 +398,14 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 		});
 
 		// The delivered set follows the active branch, and a compaction summary may drop delivered text.
+		// Private skills: pi loads them from the memory root, so they never enter a repository. pi asks
+		// after session_start, and again after /reload; a skill accepted mid-conversation loads next time.
+		pi.on("resources_discover", async () => {
+			await ready;
+			const skillPaths = await skillDirs(store).catch(() => []);
+			return skillPaths.length > 0 ? { skillPaths } : {};
+		});
+
 		pi.on("session_tree", (_event, ctx) => rebuildDelivered(ctx));
 		pi.on("session_compact", (_event, ctx) => rebuildDelivered(ctx));
 

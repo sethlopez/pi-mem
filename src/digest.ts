@@ -5,8 +5,8 @@
 
 import type { ApplyDigestResult, DigestItem } from "./digestitems.ts";
 import type { Entry } from "./entry.ts";
-import type { HeldChange } from "./store.ts";
-import { evidenceSummary, SNOOZE_DAYS } from "./digestitems.ts";
+import type { HeldChange, HeldSkill } from "./store.ts";
+import { evidenceSummary, itemLabel, SNOOZE_DAYS } from "./digestitems.ts";
 import type { MemoryDisplay } from "./ops.ts";
 import type { AppliedChange, ReviewResult, UndoResult } from "./review.ts";
 import type { Store } from "./store.ts";
@@ -51,6 +51,8 @@ function appliedLines(c: AppliedChange, store: Store, started: string | undefine
 			return [`? in the digest: ${c.change ? `${CHANGE_LABEL[c.change.kind]} ${c.change ? changeTarget(c.change) : ""}` : c.slug}`, `    ${oneLine(c.reason ?? "")} (${from})`];
 		case "proposed":
 			return [`~ would ${c.change ? `${CHANGE_LABEL[c.change.kind]} ${changeTarget(c.change)}` : c.slug}${c.reason ? `, asking you: ${oneLine(c.reason)}` : ""}`, `    ${oneLine(c.change?.why ?? "", 200)} (${from})`];
+		case "skill":
+			return [`▸ skill ${c.scope} ${c.slug}: ${oneLine(c.body ?? "", 120)}`, `    ${oneLine(c.reason ?? "")} (${from})`];
 		default:
 			return [`· skipped "${oneLine(c.body ?? "", 80)}"`, `    ${oneLine(c.reason ?? "", 200)}`];
 	}
@@ -86,8 +88,10 @@ export function reviewDisplay(result: ReviewResult, store: Store, model: string,
 	if (held) counts.push(`${held} held for you`);
 	if (renewed) counts.push(`${renewed} renewed`);
 	if (changed) counts.push(`${changed} changed`);
+	const skills = result.changes.filter((c) => c.kind === "skill").length;
 	if (toDigest) counts.push(`${toDigest} in the digest`);
-	if (!saved && !held && !renewed && !changed && !toDigest) counts.push("no changes");
+	if (skills) counts.push(`${skills} ${skills === 1 ? "skill" : "skills"} noted`);
+	if (!saved && !held && !renewed && !changed && !toDigest && !skills) counts.push("no changes");
 	const tone = held > 0 || result.stoppedBy === "model" || result.sessions.some((s) => s.error) ? "warning" : "accent";
 	return { glyph: "◆", tone, headline: `memory review · ${counts.join(", ")}`, notes, open: true };
 }
@@ -109,6 +113,7 @@ const KIND_LABEL: Record<DigestItem["kind"], string> = {
 	renewal: "renew?",
 	expiring: "ends soon",
 	change: "review change",
+	skill: "new private skill",
 };
 
 const CHANGE_LABEL: Record<HeldChange["kind"], string> = {
@@ -128,6 +133,7 @@ const SELECT_MEANS: Record<DigestItem["kind"], string> = {
 	renewal: "renew it",
 	expiring: "renew it",
 	change: "apply it",
+	skill: "write it",
 };
 
 const CHANGE_MEANS: Record<HeldChange["kind"], string> = {
@@ -206,13 +212,24 @@ function changeLines(item: DigestItem): { headline: string; lines: string[] } {
 	}
 	lines.push(change.session ? `from the review of session ${change.session.slice(0, 8)}, ${shortDate(change.at)}${change.why ? `: ${oneLine(change.why, 160)}` : ""}` : "found by comparing projects, no model call");
 	if (change.because) lines.push(`asks you: ${change.because}`);
-	return { headline: `${CHANGE_LABEL[change.kind]} · ${item.entry.scope} ${target}`, lines };
+	return { headline: `${CHANGE_LABEL[change.kind]} · ${item.entry?.scope} ${target}`, lines };
+}
+
+/** A skill item shows its whole text, so the user reads every step before it is written. */
+function skillLines(skill: HeldSkill): { headline: string; lines: string[] } {
+	const lines = [`description: ${oneLine(skill.description, 400)}`, "steps:", ...skill.body.trim().split("\n").map((l) => `  ${l}`)];
+	const sessions = [...new Map(skill.sessions.map((s) => [s.session, s])).values()];
+	lines.push(`seen in ${sessions.length} sessions:`);
+	for (const s of sessions) lines.push(`  session ${s.session.slice(0, 8)}, ${shortDate(s.at)}${s.why ? `: ${oneLine(s.why, 160)}` : ""}`);
+	lines.push(`written to ${skill.scope === "global" ? "global" : "this project's"} private skills, never the repository; loads from the next conversation`);
+	return { headline: `${KIND_LABEL.skill} · ${skill.scope} ${skill.name}`, lines };
 }
 
 /** One digest item: a headline and its evidence lines. Every item shows where it came from. */
 export function digestItemLines(item: DigestItem): { headline: string; lines: string[] } {
 	if (item.change) return changeLines(item);
-	const e = item.entry;
+	if (item.skill) return skillLines(item.skill);
+	const e = item.entry as Entry;
 	const headline = `${KIND_LABEL[item.kind]} · ${e.scope} ${e.slug}`;
 	const lines = [oneLine(e.body, 200)];
 	const { sessions, restatements } = evidenceSummary(e);
@@ -258,8 +275,8 @@ export function digestListDisplay(items: DigestItem[]): MemoryDisplay {
 /** The summary after the user chose. */
 export function digestResultDisplay(result: ApplyDigestResult): MemoryDisplay {
 	if (!result.ok) return { glyph: "◇", tone: "warning", headline: "memory digest not applied", notes: [result.reason ?? ""], open: true };
-	const verbs: Record<string, string> = { applied: "applied", accepted: "activated", renewed: "renewed", kept: "kept", snoozed: `snoozed ${SNOOZE_DAYS} days`, dropped: "dropped", expires: "left to expire", skipped: "skipped", waits: "still waiting" };
-	const notes = result.outcomes.map((o) => `${verbs[o.result]} · ${o.item.entry.scope} ${o.item.entry.slug}${o.note ? ` (${o.note})` : ""}`);
+	const verbs: Record<string, string> = { applied: "applied", accepted: "activated", renewed: "renewed", kept: "kept", snoozed: `snoozed ${SNOOZE_DAYS} days`, dropped: "dropped", expires: "left to expire", skipped: "skipped", waits: "still waiting", written: "written" };
+	const notes = result.outcomes.map((o) => `${verbs[o.result]} · ${itemLabel(o.item)}${o.note ? ` (${o.note})` : ""}`);
 	if (result.run) notes.push("/memory undo-review reverses these changes");
 	const counts = new Map<string, number>();
 	for (const o of result.outcomes) counts.set(verbs[o.result] as string, (counts.get(verbs[o.result] as string) ?? 0) + 1);
