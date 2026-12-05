@@ -4,7 +4,7 @@ Private memory for pi, per project and global. It lives under `~/.pi/agent/memor
 inside a repository, and never changes the system prompt in the middle of a conversation.
 
 Phases 1 to 4 of the design plan are built: the store, the snapshot, the `remember`, `forget`,
-`restore`, `recall`, `record`, and `flag` tools, the safety checks, the `/memory` commands,
+`restore`, `recall`, `record`, and `flag` tools, the safety checks, the `/mem` commands,
 citation-driven renewal, path-scoped delivery through tool results, search over past session
 transcripts, and the review queue's bookkeeping. Of phase 5, the review engine is built: it saves
 missed entries, renews relied-on ones, merges duplicates, resolves contradictions, rewrites
@@ -66,15 +66,15 @@ Run `npm install` in this directory first.
   query word. Matches are ranked with BM25 across everything scanned, and the scan stops after 2
   seconds and says how far it got. Hits name `<session>/<message>`, say when they are on an
   abandoned branch, and `around: "<session>/<message>"` returns the messages before and after.
-  The current session and sessions marked `/memory off` are skipped.
+  The current session and sessions marked `/mem off` are skipped.
 - **Review bookkeeping.** Each session appends one line to the project's `sessions.jsonl` at
   start, marked `subagent` when headless. In the TUI, `counters.json` counts sessions with at
   least 3 user messages, flags, and new tokens, updated at `turn_end` under a short lock. The
   footer shows them. Once per session, crossing a threshold (5 sessions, 10 flags, or 500K
   tokens) shows a notification.
-- **Review.** `/memory review` reads unreviewed sessions oldest first, one model call each,
+- **Review.** `/mem review` reads unreviewed sessions oldest first, one model call each,
   outside the conversation, until its token budget is spent. Sub-agent sessions, sessions marked
-  `/memory off`, the current session, and sessions under 3 user messages are skipped. The model
+  `/mem off`, the current session, and sessions under 3 user messages are skipped. The model
   sees the active branch (tool output cut to excerpts), which user messages were typed, the
   session's flags, the existing entries, and the context files. It proposes entries the user
   scoped beyond a task, and renewals for entries the session relied on. Every proposed entry goes
@@ -91,17 +91,17 @@ Run `npm install` in this directory first.
   said it applies everywhere. Promotions always wait in the digest. Removed entries go to the
   archive (`merged`, `superseded`, `trimmed`, `met`, `promoted`) and `restore` brings them back. The session then goes into `reviews.json`, its
   flags are cleared, and the counters drop. Every changed file is backed up first under
-  `archive/reviews/<project>/<run>/` with a journal, so `/memory undo-review` puts back each run,
+  `archive/reviews/<project>/<run>/` with a journal, so `/mem undo-review` puts back each run,
   newest first, and a crashed run is finished from its journal at the next review. In print,
   json, and rpc mode the review only lists what it would do.
-- **Digest.** After a review, and with `/memory digest` at any time, one list of what needs you:
+- **Digest.** After a review, and with `/mem digest` at any time, one list of what needs you:
   pending entries, entries whose source message changed in its session file, renewals and entry
   changes the review held, and entries ending within 7 days once half their window has passed. Each item shows its evidence: the quote, its session and date, and how many sessions
   and restatements back it. Select any to activate, keep, or renew; a fixed end asks for a new
   one. A held change shows every entry it touches with that entry's evidence. Unselected pending,
   changed-evidence, and change items wait 60 days (`digest.json`), unselected
   held renewals are dropped, and expiring entries simply expire. The changes go through a review
-  journal, so `/memory undo-review` reverses them. Outside the TUI the digest is a list only.
+  journal, so `/mem undo-review` reverses them. Outside the TUI the digest is a list only.
 - **Promotions.** An accepted promotion to the repository adds the text to the target file in
   the session's worktree, under the heading the model named if the file has it, else at the end,
   as an uncommitted change for `git diff`. The entry is archived as `promoted`. It is refused, and
@@ -120,7 +120,7 @@ Run `npm install` in this directory first.
   seen in one session are dropped after 90 days.
 - **Moved repositories.** `meta.json` records the root commit. When a new project ID has no
   memory and an old one with the same root commit points at a path that no longer exists, the
-  footer says `relink?` and `/memory relink <old-path>` moves the memory over.
+  footer says `relink?` and `/mem relink <old-path>` moves the memory over.
 - **Headless sessions** (print, json, and sub-agents) get the block but cannot write. Their only
   write is their `sessions.jsonl` line.
 
@@ -136,31 +136,31 @@ default model is `omlx/Qwen3.8-27B-oQ4e-mtp`, so the omlx server must be running
 
 | Command | Does |
 | --- | --- |
-| `/memory` | Counts per scope, the review queue, entries ending within 7 days, unreadable files |
-| `/memory list [global\|project]` | Entries with status, end, and renewals |
-| `/memory show <slug>` | One entry with its evidence |
-| `/memory renew <slug>` | Renew one step now, or ask for a new end if the end is fixed |
-| `/memory forget <slug>` | Archive an entry |
-| `/memory restore <slug> [version]` | Bring an archived entry back |
-| `/memory review` | Review unreviewed sessions with the model, apply what it finds, then show the digest |
-| `/memory digest` | Choose what to do with pending entries, changed evidence, held renewals and changes, promotions, skills, and entries ending soon |
-| `/memory undo-review` | Reverse the newest review run or digest not yet undone |
-| `/memory settings` | Change the settings below in a menu like `/settings` |
-| `/memory relink <old-path>` | Move a moved repository's memory to its new project ID |
-| `/memory off` / `/memory on` | Stop or resume citations, flags, and counters for this session; it leaves the review and chat search. Entries still apply. |
+| `/mem` | Counts per scope, the review queue, entries ending within 7 days, unreadable files |
+| `/mem list [global\|project]` | Entries with status, end, and renewals |
+| `/mem show <slug>` | One entry with its evidence |
+| `/mem renew <slug>` | Renew one step now, or ask for a new end if the end is fixed |
+| `/mem forget <slug>` | Archive an entry |
+| `/mem restore <slug> [version]` | Bring an archived entry back |
+| `/mem review` | Review unreviewed sessions with the model, apply what it finds, then show the digest |
+| `/mem digest` | Choose what to do with pending entries, changed evidence, held renewals and changes, promotions, skills, and entries ending soon |
+| `/mem undo-review` | Reverse the newest review run or digest not yet undone |
+| `/mem settings` | Change the settings below in a menu like `/settings` |
+| `/mem relink <old-path>` | Move a moved repository's memory to its new project ID |
+| `/mem off` / `/mem on` | Stop or resume citations, flags, and counters for this session; it leaves the review and chat search. Entries still apply. |
 
 ## Settings
 
 Read only from `~/.pi/agent/settings.json`, never a project's settings. Set only what you want
 to differ from the defaults: a key left out follows the built-in default, including when a later
-version changes it. `/memory settings` edits them in a menu built from pi's own settings list
+version changes it. `/mem settings` edits them in a menu built from pi's own settings list
 (pi has no way for an extension to add a section to `/settings`). Picking a default there removes
-the key instead of writing the value. It writes only the `memory` key, under the same lock pi
+the key instead of writing the value. It writes only the `sethlopez/pi-mem` key, under the same lock pi
 uses, and in place, so a symlinked settings file stays a symlink. The defaults:
 
 ```jsonc
 {
-  "memory": {
+  "sethlopez/pi-mem": {
     "scopeBudgetBytes": 4096,
     "reminder": { "sessions": 5, "flags": 10, "tokens": 500000 },
     "review": {

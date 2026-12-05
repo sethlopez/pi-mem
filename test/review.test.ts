@@ -85,7 +85,7 @@ describe("settings and reminder", () => {
 	it("reads the memory key, with defaults for anything missing or invalid", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pimem-set-"));
 		const path = join(dir, "settings.json");
-		writeFileSync(path, JSON.stringify({ memory: { reminder: { sessions: 3, flags: "x" }, review: { model: "anthropic/claude-haiku", autoApply: false, minMessages: 5 } } }));
+		writeFileSync(path, JSON.stringify({ "sethlopez/pi-mem": { reminder: { sessions: 3, flags: "x" }, review: { model: "anthropic/claude-haiku", autoApply: false, minMessages: 5 } } }));
 		const s = readSettings(path);
 		assert.equal(s.reminder.sessions, 3);
 		assert.equal(s.reminder.flags, 10);

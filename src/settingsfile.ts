@@ -1,14 +1,14 @@
 /**
- * Writing the `memory` key of pi's global settings file, for `/memory settings`. Only that key
+ * Writing the `sethlopez/pi-mem` key of pi's global settings file, for `/mem settings`. Only that key
  * changes; every other byte of meaning stays. The file is written in place, so a symlink (such as
  * one into a dotfiles repository) stays a symlink. The lock is the one pi takes: a `<file>.lock`
  * directory, as `proper-lockfile` makes it.
  */
 
 import { promises as fs } from "node:fs";
-import { DEFAULT_SETTINGS } from "./settings.ts";
+import { DEFAULT_SETTINGS, SETTINGS_KEY } from "./settings.ts";
 
-/** A setting by its path under `memory`, such as `review.autoApply`. */
+/** A setting by its path under `sethlopez/pi-mem`, such as `review.autoApply`. */
 export type SettingKey = "scopeBudgetBytes" | "reminder.sessions" | "reminder.flags" | "reminder.tokens" | "review.model" | "review.autoApply" | "review.tokenBudget" | "review.minMessages";
 
 export const SETTING_KEYS: SettingKey[] = ["review.model", "review.autoApply", "reminder.sessions", "reminder.flags", "reminder.tokens", "review.tokenBudget", "review.minMessages", "scopeBudgetBytes"];
@@ -42,7 +42,7 @@ function isObject(v: unknown): v is Json {
 	return !!v && typeof v === "object" && !Array.isArray(v);
 }
 
-/** The values set under `memory`, by key. Keys left out use the default. */
+/** The values set under `sethlopez/pi-mem`, by key. Keys left out use the default. */
 export async function readMemoryOverrides(path: string): Promise<Map<SettingKey, unknown>> {
 	const out = new Map<SettingKey, unknown>();
 	let raw: unknown;
@@ -51,7 +51,7 @@ export async function readMemoryOverrides(path: string): Promise<Map<SettingKey,
 	} catch {
 		return out;
 	}
-	const memory = isObject(raw) ? raw.memory : undefined;
+	const memory = isObject(raw) ? raw[SETTINGS_KEY] : undefined;
 	if (!isObject(memory)) return out;
 	for (const key of SETTING_KEYS) {
 		const [a, b] = key.split(".") as [string, string | undefined];
@@ -85,8 +85,8 @@ async function lock(path: string): Promise<() => Promise<void>> {
 }
 
 /**
- * Sets one `memory` setting, or removes it (`undefined`) so the default applies. Empty objects left
- * behind are removed too, so resetting everything removes the `memory` key. The file's other keys
+ * Sets one `sethlopez/pi-mem` setting, or removes it (`undefined`) so the default applies. Empty objects left
+ * behind are removed too, so resetting everything removes the `sethlopez/pi-mem` key. The file's other keys
  * and its trailing newline are kept.
  */
 export async function writeMemorySetting(path: string, key: SettingKey, value: string | number | boolean | undefined): Promise<void> {
@@ -100,7 +100,7 @@ export async function writeMemorySetting(path: string, key: SettingKey, value: s
 		}
 		const parsed: unknown = text?.trim() ? JSON.parse(text.replace(/^\uFEFF/, "")) : {};
 		if (!isObject(parsed)) throw new Error(`${path} is not a JSON object`);
-		const memory: Json = isObject(parsed.memory) ? { ...parsed.memory } : {};
+		const memory: Json = isObject(parsed[SETTINGS_KEY]) ? { ...(parsed[SETTINGS_KEY] as Json) } : {};
 		const [a, b] = key.split(".") as [string, string | undefined];
 		if (b) {
 			const group: Json = isObject(memory[a]) ? { ...(memory[a] as Json) } : {};
@@ -111,8 +111,8 @@ export async function writeMemorySetting(path: string, key: SettingKey, value: s
 		} else if (value === undefined) delete memory[a];
 		else memory[a] = value;
 		const next: Json = { ...parsed };
-		if (Object.keys(memory).length === 0) delete next.memory;
-		else next.memory = memory;
+		if (Object.keys(memory).length === 0) delete next[SETTINGS_KEY];
+		else next[SETTINGS_KEY] = memory;
 		const newline = text === undefined || text.endsWith("\n") ? "\n" : "";
 		// writeFile follows a symlink and keeps it; a temp file and rename would replace it.
 		await fs.writeFile(path, `${JSON.stringify(next, null, 2)}${newline}`, "utf8");

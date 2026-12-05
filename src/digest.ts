@@ -73,10 +73,10 @@ export function reviewDisplay(result: ReviewResult, store: Store, model: string,
 	if (result.mode === "dry-run") notes.push("proposals only: nothing was changed (the review applies changes only in the interactive TUI)");
 	else if (result.mode === "propose-pending") notes.push(small ? `${model} has a context window under 64K tokens, so new entries wait as pending and renewals are not applied` : "review.autoApply is off: new entries wait as pending and renewals are not applied");
 	if (result.stoppedBy === "budget") notes.push(`stopped at the review token budget; ${result.remaining} ${result.remaining === 1 ? "session remains" : "sessions remain"} for the next run`);
-	else if (result.stoppedBy === "model") notes.push(`stopped: the review model could not be reached (${oneLine(result.modelError ?? "", 160)}). Nothing was changed for the ${result.remaining} remaining ${result.remaining === 1 ? "session" : "sessions"}; run /memory review again once the model is available`);
+	else if (result.stoppedBy === "model") notes.push(`stopped: the review model could not be reached (${oneLine(result.modelError ?? "", 160)}). Nothing was changed for the ${result.remaining} remaining ${result.remaining === 1 ? "session" : "sessions"}; run /mem review again once the model is available`);
 	else if (result.stoppedBy === "aborted") notes.push(`cancelled; ${result.remaining} ${result.remaining === 1 ? "session remains" : "sessions remain"}`);
 	else if (result.remaining > 0) notes.push(`${result.remaining} ${result.remaining === 1 ? "session remains" : "sessions remain"}`);
-	if (result.run) notes.push("/memory undo-review reverses this run");
+	if (result.run) notes.push("/mem undo-review reverses this run");
 	notes.push(`${model} · ${result.inputTokens.toLocaleString("en-US")} input tokens`);
 	const saved = result.changes.filter((c) => c.kind === "entry").length;
 	const held = result.changes.filter((c) => c.kind === "pending").length;
@@ -268,7 +268,7 @@ export function digestListDisplay(items: DigestItem[]): MemoryDisplay {
 		const { headline, lines } = digestItemLines(item);
 		notes.push(headline, ...lines.map((l) => `    ${l}`));
 	}
-	notes.push("the digest is interactive only: run /memory digest in the TUI to choose");
+	notes.push("the digest is interactive only: run /mem digest in the TUI to choose");
 	return { glyph: "◇", tone: "warning", headline: `memory digest · ${items.length} ${items.length === 1 ? "item" : "items"}`, notes, open: true };
 }
 
@@ -277,7 +277,7 @@ export function digestResultDisplay(result: ApplyDigestResult): MemoryDisplay {
 	if (!result.ok) return { glyph: "◇", tone: "warning", headline: "memory digest not applied", notes: [result.reason ?? ""], open: true };
 	const verbs: Record<string, string> = { applied: "applied", accepted: "activated", renewed: "renewed", kept: "kept", snoozed: `snoozed ${SNOOZE_DAYS} days`, dropped: "dropped", expires: "left to expire", skipped: "skipped", waits: "still waiting", written: "written" };
 	const notes = result.outcomes.map((o) => `${verbs[o.result]} · ${itemLabel(o.item)}${o.note ? ` (${o.note})` : ""}`);
-	if (result.run) notes.push("/memory undo-review reverses these changes");
+	if (result.run) notes.push("/mem undo-review reverses these changes");
 	const counts = new Map<string, number>();
 	for (const o of result.outcomes) counts.set(verbs[o.result] as string, (counts.get(verbs[o.result] as string) ?? 0) + 1);
 	const head = [...counts].map(([v, n]) => `${n} ${v}`).join(", ") || "no changes";

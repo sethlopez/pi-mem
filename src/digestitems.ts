@@ -4,7 +4,7 @@
  * accept or renew. Unselected items are snoozed for 60 days, except expiring entries, which simply
  * expire, and held renewals, which are dropped: they date from one session and go stale.
  *
- * Applying a selection goes through a review journal, so `/memory undo-review` reverses it.
+ * Applying a selection goes through a review journal, so `/mem undo-review` reverses it.
  */
 
 import { join } from "node:path";
@@ -248,7 +248,7 @@ export async function applyDigest(store: Store, items: DigestItem[], selected: R
 				}
 				const done = await update(entry, (cur) => {
 					const fresh = cur.renewable && cur.expires !== undefined ? { expires: iso(new Date(Math.max(now.getTime() + RENEWAL_WINDOWS_DAYS[0] * DAY_MS, parseIso(cur.expires)?.getTime() ?? 0))), lastRenewed: iso(now) } : {};
-					return { status: "active", pendingReason: undefined, ...fresh, evidence: trimEvidence([...cur.evidence, manual("/memory digest: accepted")]) };
+					return { status: "active", pendingReason: undefined, ...fresh, evidence: trimEvidence([...cur.evidence, manual("/mem digest: accepted")]) };
 				});
 				outcomes.push({ item, result: done ? "accepted" : "skipped", ...(done ? {} : { note: "the file is gone" }) });
 				continue;
@@ -260,7 +260,7 @@ export async function applyDigest(store: Store, items: DigestItem[], selected: R
 					outcomes.push({ item, result: "snoozed" });
 					continue;
 				}
-				const done = await update(entry, (cur) => ({ evidence: trimEvidence([...cur.evidence, manual(`/memory digest: kept after message ${item.mismatch?.evidence.message} changed`)]) }));
+				const done = await update(entry, (cur) => ({ evidence: trimEvidence([...cur.evidence, manual(`/mem digest: kept after message ${item.mismatch?.evidence.message} changed`)]) }));
 				if (done) {
 					state.kept.push(item.key);
 					stateChanged = true;
@@ -282,7 +282,7 @@ export async function applyDigest(store: Store, items: DigestItem[], selected: R
 						continue;
 					}
 					const end = parsed.kind === "permanent" ? undefined : iso(parsed.at);
-					const done = await update(entry, (cur) => ({ expires: end, renewable: parsed.kind === "permanent", lastRenewed: iso(now), evidence: trimEvidence([...cur.evidence, manual(`/memory digest: new end ${until}`)]) }));
+					const done = await update(entry, (cur) => ({ expires: end, renewable: parsed.kind === "permanent", lastRenewed: iso(now), evidence: trimEvidence([...cur.evidence, manual(`/mem digest: new end ${until}`)]) }));
 					if (done) renewedSlugs.add(entry.slug);
 					outcomes.push({ item, result: done ? "renewed" : "skipped", note: done ? (end ? `fixed end ${end.slice(0, 10)}` : "now permanent") : "the file is gone" });
 					continue;
@@ -290,7 +290,7 @@ export async function applyDigest(store: Store, items: DigestItem[], selected: R
 				let next: ReturnType<typeof renew> | undefined;
 				const done = await update(entry, (cur) => {
 					next = renew({ expires: cur.expires, renewals: cur.renewals, lastRenewed: cur.lastRenewed }, now);
-					return { expires: next.expires, renewals: next.renewals, lastRenewed: next.lastRenewed, evidence: trimEvidence([...cur.evidence, manual("/memory digest: renewed")]) };
+					return { expires: next.expires, renewals: next.renewals, lastRenewed: next.lastRenewed, evidence: trimEvidence([...cur.evidence, manual("/mem digest: renewed")]) };
 				});
 				if (done) renewedSlugs.add(entry.slug);
 				outcomes.push({ item, result: done ? "renewed" : "skipped", note: done ? (next?.expires ? `ends ${next.expires.slice(0, 10)}` : "now permanent") : "the file is gone" });

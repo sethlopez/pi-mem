@@ -70,12 +70,12 @@ locks/
 | --- | --- |
 | `format.json` | The storage format version. A newer version than the extension knows makes it read-only. |
 | `events.jsonl` | Append-only log of citations and renewal requests for that scope. Folded into entry frontmatter at session start. |
-| `meta.json` | The project's root path, the repo's root commit hash, and the path aliases from `/memory relink`. |
+| `meta.json` | The project's root path, the repo's root commit hash, and the path aliases from `/mem relink`. |
 | `sessions.jsonl` | One line per session: session ID, cwd, start time, whether it is a sub-agent. Written at `session_start`. |
 | `flags.jsonl` | The review queue. Never injected. |
 | `counters.json` | Unreviewed session count, flag count, and token total, updated at `turn_end`. |
 | `reviews.json` | Reviewed session IDs. |
-| `archive/reviews/<ts>/` | The journal and backups of one review run, for `/memory undo-review`. |
+| `archive/reviews/<ts>/` | The journal and backups of one review run, for `/mem undo-review`. |
 | `locks/` | Lock files for maintenance and review. |
 
 The directory is the scope. Moving a file between `global/` and a project directory changes its scope. Archive filenames carry the archive time, so forgetting the same slug twice never overwrites an earlier copy.
@@ -86,7 +86,7 @@ Several pi sessions can share one project, and sub-agents run as separate pi pro
 
 - Every file write goes to a temp file in the same directory, then renames over the target.
 - Shared state that sessions update is append-only (`events.jsonl`, `flags.jsonl`, `sessions.jsonl`). No session rewrites another session's lines.
-- Session-start maintenance and `/memory review` take an exclusive lock file (`O_EXCL`) per scope. A session that cannot get the lock skips maintenance and uses the files as they are.
+- Session-start maintenance and `/mem review` take an exclusive lock file (`O_EXCL`) per scope. A session that cannot get the lock skips maintenance and uses the files as they are.
 - `forget` and `restore` treat "already moved" as success and report it.
 
 **Project identity**
@@ -99,7 +99,7 @@ The project ID is an encoding of the main repo root path.
 4. For a submodule, the root is the submodule's own worktree path, not the superproject.
 5. Outside a git repo, the root is the current directory, except the home directory, which gets no project memory. Global memory still applies there.
 
-At `session_start`, the extension stores the repo's root commit hash in `meta.json`. When a new project ID has no memory but its root commit matches a known project, the footer offers `/memory relink`. `/memory relink <old-path>` moves the old directory to the new ID and records the old path as an alias.
+At `session_start`, the extension stores the repo's root commit hash in `meta.json`. When a new project ID has no memory but its root commit matches a known project, the footer offers `/mem relink`. `/mem relink <old-path>` moves the old directory to the new ID and records the old path as an alias.
 
 ## Entry format
 
@@ -157,7 +157,7 @@ Only the body is required. A file the user writes by hand with no frontmatter be
 **Hand-written and hand-edited files**
 
 - Code edits only the fields it owns. It uses a YAML library that keeps comments, key order, and formatting.
-- A file whose frontmatter fails to parse is skipped. The footer shows the error count, and `/memory` names the files and the parse errors.
+- A file whose frontmatter fails to parse is skipped. The footer shows the error count, and `/mem` names the files and the parse errors.
 - When `bodyHash` does not match the body, the user edited it. Code updates `bodyHash` and never rewrites that body without asking.
 
 Deduplication compares the slug and a hash of the normalized body, not the timestamp.
@@ -356,8 +356,8 @@ An entry either earns permanence through renewals, gets promoted by the user, or
 - An entry moves to `archive/` at the first fresh-block session start after its `expires` time.
 - An entry without `expires` is permanent.
 - Expiry never changes a running conversation's prompt. The preamble tells the model to follow every injected entry for the whole conversation.
-- Archiving is never silent. The session-start notification lists what was archived, and `/memory` lists entries ending within 7 days.
-- An archived entry stays searchable. `restore` or `/memory restore <slug>` brings it back.
+- Archiving is never silent. The session-start notification lists what was archived, and `/mem` lists entries ending within 7 days.
+- An archived entry stays searchable. `restore` or `/mem restore <slug>` brings it back.
 
 **Renewal backoff**
 
@@ -385,15 +385,15 @@ So the fastest path to permanent takes about 52 days of real use, not four short
 | Event | Detected by | Applied | Rate-limited |
 | --- | --- | --- | --- |
 | The user restates it | `remember` with `renews` | Immediately, to frontmatter | No |
-| The user renews it | `/memory renew <slug>`, or the digest's expiring list | Immediately | No |
+| The user renews it | `/mem renew <slug>`, or the digest's expiring list | Immediately | No |
 | The model cites it | `message_end` scan | Appended to `events.jsonl`, folded at the next fresh block | Yes |
-| The review judges it was relied on | `/memory review` | Automatically, during the run | Yes |
+| The review judges it was relied on | `/mem review` | Automatically, during the run | Yes |
 
 A `recall` hit alone does not renew. A missed renewal only demotes the entry, and the archive notice tells the user.
 
 **Fixed expiry**
 
-An entry with `renewable: false` keeps the end the user gave. Citations, recall hits, and the review never move it, and it never becomes permanent. Citations still go to `events.jsonl`, so the review can see the entry was used. Only the user changes it: restating it with a new `until` replaces `expires`, and `/memory renew <slug>` asks for a new end.
+An entry with `renewable: false` keeps the end the user gave. Citations, recall hits, and the review never move it, and it never becomes permanent. Citations still go to `events.jsonl`, so the review can see the entry was used. Only the user changes it: restating it with a new `until` replaces `expires`, and `/mem renew <slug>` asks for a new end.
 
 **Condition-based entries**
 
@@ -414,7 +414,7 @@ Renewal then comes from three sources: restatements, the review's judgment, and 
 
 ## Review
 
-All model-driven upkeep runs in one command, `/memory review`, and only when the user runs it. It makes separate model calls outside the conversation, so the conversation's prompt and cache are untouched.
+All model-driven upkeep runs in one command, `/mem review`, and only when the user runs it. It makes separate model calls outside the conversation, so the conversation's prompt and cache are untouched.
 
 **Reminder**
 
@@ -431,7 +431,7 @@ The footer shows the project's `counters.json`, for example `memory: 6 sessions,
 The candidates come from the project's `sessions.jsonl`, not from re-resolving each session's cwd.
 
 - Sessions not in `reviews.json`.
-- Not the current session, not sessions marked with `/memory off`, and not sub-agent sessions.
+- Not the current session, not sessions marked with `/mem off`, and not sub-agent sessions.
 - Sessions with at least 3 user messages.
 - Oldest first, so a backlog drains in order.
 
@@ -472,7 +472,7 @@ A crash leaves at most one session half-processed. Step 2 of the next run comple
 | Promotion from project to global | Digest item |
 | A skill for a procedure the user walked through in several sessions | Digest item |
 
-`/memory undo-review` reverses the last run from its journal and backups: it restores changed files and removes added ones. It works for any earlier run in order, newest first.
+`/mem undo-review` reverses the last run from its journal and backups: it restores changed files and removes added ones. It works for any earlier run in order, newest first.
 
 **Digest**
 
@@ -481,7 +481,7 @@ The digest is one list of the items that need the user, plus the entries ending 
 - An accepted promotion names the target worktree and file. It is written as an uncommitted change, for review with `git diff`. If the target file has unstaged changes, the promotion is refused and stays in the digest.
 - An accepted skill is written to the project's `skills/` directory, or the global skills directory for a global one. The extension exposes the project directory to pi through `resources_discover`, so private skills never enter the repo. New skills take effect in the next conversation.
 
-The digest needs the interactive TUI. In print, json, or rpc mode, `/memory review` prints its proposals and applies nothing.
+The digest needs the interactive TUI. In print, json, or rpc mode, `/mem review` prints its proposals and applies nothing.
 
 ## Transcript search
 
@@ -521,7 +521,7 @@ Code checks every write before it lands, and nothing a repo controls can change 
 **Configuration the repo cannot touch**
 
 - The memory root is always `~/.pi/agent/memory/`. The environment variable that overrides it is read only when the A/B test flag is passed on the command line.
-- The extension reads its `memory` settings only from pi's global settings file, never from a project's `.pi/settings.json`.
+- The extension reads its `sethlopez/pi-mem` settings only from pi's global settings file, never from a project's `.pi/settings.json`.
 - `recall` output is wrapped and labeled as stored data, so retrieved text is not read as new instructions.
 
 Entries without evidence are trusted as user-written. That trust holds only because agent tools cannot write into the memory root and the repo cannot move it. The `bash` check is best effort: it catches commands that name the path, not every indirect write.
@@ -530,21 +530,21 @@ The context-file check is deliberately light: a normalized line comparison, no m
 
 ## Commands and UI
 
-Slash commands, the footer, and tool displays cost no model tokens, except `/memory review`.
+Slash commands, the footer, and tool displays cost no model tokens, except `/mem review`.
 
 | Command | Does |
 | --- | --- |
-| `/memory` | Status: active, pending, and overflow counts per scope; entries ending within 7 days; unreviewed sessions and flags; files that failed to parse |
-| `/memory review` | Runs the review and shows the digest |
-| `/memory undo-review` | Reverses the most recent review run |
-| `/memory list [scope]` | Lists entries with status, expiry, and renewals |
-| `/memory show <slug>` | Shows an entry with its evidence |
-| `/memory renew <slug>` | Renews an entry by one step, or asks for a new end if it is not renewable |
-| `/memory forget <slug>` | Moves an entry to the archive |
-| `/memory restore <slug> [version]` | Moves an archived entry back |
-| `/memory off` | Marks this session: no flags, no citations, not reviewed. Entries are still injected. |
-| `/memory relink <old-path>` | Moves a project's memory to the current project ID |
-| `/memory arm` | Shows which A/B test arm is active, when the test flag is set |
+| `/mem` | Status: active, pending, and overflow counts per scope; entries ending within 7 days; unreviewed sessions and flags; files that failed to parse |
+| `/mem review` | Runs the review and shows the digest |
+| `/mem undo-review` | Reverses the most recent review run |
+| `/mem list [scope]` | Lists entries with status, expiry, and renewals |
+| `/mem show <slug>` | Shows an entry with its evidence |
+| `/mem renew <slug>` | Renews an entry by one step, or asks for a new end if it is not renewable |
+| `/mem forget <slug>` | Moves an entry to the archive |
+| `/mem restore <slug> [version]` | Moves an archived entry back |
+| `/mem off` | Marks this session: no flags, no citations, not reviewed. Entries are still injected. |
+| `/mem relink <old-path>` | Moves a project's memory to the current project ID |
+| `/mem arm` | Shows which A/B test arm is active, when the test flag is set |
 
 **Footer**
 
@@ -559,7 +559,7 @@ Read only from pi's global settings, under a `memory` key: per-scope byte budget
 | Context | Behavior |
 | --- | --- |
 | Interactive TUI | Everything |
-| print, json, or rpc mode | Block injected as stored or built read-only. Tools work. No maintenance writes, no counters, no citation events. `/memory review` prints proposals only. |
+| print, json, or rpc mode | Block injected as stored or built read-only. Tools work. No maintenance writes, no counters, no citation events. `/mem review` prints proposals only. |
 | Sub-agent session | Same as print mode, and the session is recorded as a sub-agent in `sessions.jsonl` so the review skips it |
 
 **Tool display**
@@ -642,16 +642,16 @@ After choosing, hand-check a sample of real sessions as a sanity check.
 
 Build in five phases, each usable on its own. Run the A/B test before building the review, so the review is built on the chosen delivery.
 
-1. **Core store and snapshot.** Storage layout, `format.json`, project identity, entry format, atomic writes and locks, `remember`, `forget`, `restore`, `recall` over entries and archive, the snapshot and its reuse across reload, resume, and fork, soft cap, maintenance at session start, safety checks, the memory-root block, footer, tool displays, `/memory`, `list`, `show`, `forget`, `restore`.
+1. **Core store and snapshot.** Storage layout, `format.json`, project identity, entry format, atomic writes and locks, `remember`, `forget`, `restore`, `recall` over entries and archive, the snapshot and its reuse across reload, resume, and fork, soft cap, maintenance at session start, safety checks, the memory-root block, footer, tool displays, `/mem`, `list`, `show`, `forget`, `restore`.
    - Exit: on the turn after a mid-session `remember`, cache-read tokens are at least the previous turn's full prompt tokens, and cache writes cover only the new messages. The same holds across `/reload` and resume. Session start adds under 50 ms with 200 entries.
-2. **Citation and renewal.** Citation preamble, `message_end` scan, `events.jsonl` folding, backoff and rate limit, `/memory renew`.
+2. **Citation and renewal.** Citation preamble, `message_end` scan, `events.jsonl` folding, backoff and rate limit, `/mem renew`.
    - Exit: a cited entry's `expires` moves by the right window at the next fresh block, and four citations in one day renew it once.
 3. **Delivery variants and the A/B test.** Kind split, one-line summaries, path-scoped delivery for `read`, `edit`, `write`, and `bash`, the arm flag, the test-mode memory root, the scenario set, and the bash runner. Run the test and pick the arm.
    - Exit: one arm chosen by the decision rule. The other arms' code is removed.
-4. **Records, transcripts, and flags.** `record`, `sessions.jsonl`, transcript search with `around` and streaming scans, `flag`, `counters.json`, `/memory off`.
+4. **Records, transcripts, and flags.** `record`, `sessions.jsonl`, transcript search with `around` and streaming scans, `flag`, `counters.json`, `/mem off`.
    - Exit: `recall` finds a phrase from a past session without loading the whole session, and without blocking the TUI.
-5. **Review.** Reminder thresholds, session eligibility, the per-session run with journal and backups, `/memory undo-review`, crash recovery, auto-applied private changes, the digest, promotions as uncommitted edits, private skills through `resources_discover`, `/memory relink`, settings.
-   - Exit: a review over 5 real sessions finds at least one missed entry, every digest item shows its evidence, and `/memory undo-review` restores every changed file.
+5. **Review.** Reminder thresholds, session eligibility, the per-session run with journal and backups, `/mem undo-review`, crash recovery, auto-applied private changes, the digest, promotions as uncommitted edits, private skills through `resources_discover`, `/mem relink`, settings.
+   - Exit: a review over 5 real sessions finds at least one missed entry, every digest item shows its evidence, and `/mem undo-review` restores every changed file.
 
 **Testing beyond the A/B test**
 

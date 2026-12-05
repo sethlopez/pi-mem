@@ -1,11 +1,11 @@
 /**
- * `/memory review`: reads past sessions one at a time with a model call outside the conversation,
+ * `/mem review`: reads past sessions one at a time with a model call outside the conversation,
  * and applies what it finds to private memory. This part (phase 5b) applies two kinds of change:
  * entries the user scoped beyond a task that were never saved, and renewals for entries a session
  * relied on without citing. Merges, drift, trims, and the digest come later.
  *
  * Every run keeps a journal and backups under `archive/reviews/<project>/<ts>/`, so
- * `/memory undo-review` can put every file back, and a crashed run is finished from its journal.
+ * `/mem undo-review` can put every file back, and a crashed run is finished from its journal.
  */
 
 import { promises as fs } from "node:fs";

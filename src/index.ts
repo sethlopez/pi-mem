@@ -40,7 +40,7 @@ import { findReviewModel, MIN_REVIEW_CONTEXT, readSettings, reachedThresholds, t
 export const BLOCK_ENTRY = "pi-mem/block";
 export const DISPLAY_ENTRY = "pi-mem/display";
 export const SECTION = "memory";
-/** `/memory off` and `/memory on` in this session. The last one wins. */
+/** `/mem off` and `/mem on` in this session. The last one wins. */
 export const OFF_ENTRY = "pi-mem/off";
 /** Marks that this session was added to the project's unreviewed-session counter. */
 export const COUNTED_ENTRY = COUNTED_ENTRY_TYPE;
@@ -246,7 +246,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			const reached = reachedThresholds(counters, settings.reminder);
 			if (reached.length === 0) return;
 			reminded = true;
-			ctx.ui.notify(`Memory review due: ${reached.join(", ")}. Run /memory review when you have a moment.`, "info");
+			ctx.ui.notify(`Memory review due: ${reached.join(", ")}. Run /mem review when you have a moment.`, "info");
 		}
 
 		function show(ctx: ExtensionContext, display: MemoryDisplay) {
@@ -294,7 +294,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 						if (!candidate || startedStore !== store) return;
 						relinkFrom = candidate.meta.root;
 						updateStatus(ctx);
-						ctx.ui.notify(`This repository's memory may still be under ${candidate.meta.root}, which no longer exists. /memory relink ${candidate.meta.root} moves it here.`, "info");
+						ctx.ui.notify(`This repository's memory may still be under ${candidate.meta.root}, which no longer exists. /mem relink ${candidate.meta.root} moves it here.`, "info");
 					})
 					.catch(() => {});
 			}
@@ -312,10 +312,10 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			if (interactive) remind(ctx);
 			if (ctx.hasUI && expired.length > 0) {
 				const list = expired.map((e) => `${e.slug} (${e.scope})`).join(", ");
-				ctx.ui.notify(`Memory archived ${expired.length} expired ${expired.length === 1 ? "entry" : "entries"}: ${list}. /memory restore <slug> brings one back.`, "info");
+				ctx.ui.notify(`Memory archived ${expired.length} expired ${expired.length === 1 ? "entry" : "entries"}: ${list}. /mem restore <slug> brings one back.`, "info");
 			}
 			if (ctx.hasUI && errors.length > 0) {
-				ctx.ui.notify(`Memory skipped ${errors.length} unreadable ${errors.length === 1 ? "file" : "files"}. Run /memory for details.`, "warning");
+				ctx.ui.notify(`Memory skipped ${errors.length} unreadable ${errors.length === 1 ? "file" : "files"}. Run /mem for details.`, "warning");
 			}
 			if (process.env.PI_MEM_DEBUG) ctx.ui.notify(`pi-mem start ${Math.round(performance.now() - started)} ms`, "info");
 		}
@@ -500,7 +500,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 				const refused = headlessRefusal(ctx);
 				if (refused) return textResult(refused);
 				// The model asked; the user decides. Without a dialog there is no one to ask, so nothing changes.
-				if (!ctx.hasUI) return textResult({ ok: false, text: "Not forgotten: no one is here to confirm. Ask the user to run /memory forget.", display: { glyph: "◇", tone: "warning", headline: "memory not changed · no confirmation possible" } });
+				if (!ctx.hasUI) return textResult({ ok: false, text: "Not forgotten: no one is here to confirm. Ask the user to run /mem forget.", display: { glyph: "◇", tone: "warning", headline: "memory not changed · no confirmation possible" } });
 				const confirm = (entry: Entry, quote: string) =>
 					confirmDisplay(
 						ctx,
@@ -509,7 +509,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 							tone: "warning",
 							headline: `forget ${entry.scope} memory? · ${entry.slug}`,
 							body: entry.body.trim(),
-							notes: [`the model cites your words: "${quote}"`, `moves to the archive · /memory restore ${entry.slug} brings it back`],
+							notes: [`the model cites your words: "${quote}"`, `moves to the archive · /mem restore ${entry.slug} brings it back`],
 						},
 						signal,
 					);
@@ -598,7 +598,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			name: "flag",
 			label: "Flag",
 			description:
-				"Mark something that might be worth remembering when you are unsure whether the user scoped it beyond the current task. The next /memory review reads the note with the conversation around it and decides. Saves nothing as memory and changes nothing now.",
+				"Mark something that might be worth remembering when you are unsure whether the user scoped it beyond the current task. The next /mem review reads the note with the conversation around it and decides. Saves nothing as memory and changes nothing now.",
 			promptSnippet: "Note something possibly worth remembering, for the memory review",
 			parameters: Type.Object({
 				note: Type.String({ description: "What might be worth remembering, and why, in a sentence or two." }),
@@ -609,7 +609,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 				const refused = headlessRefusal(ctx);
 				if (refused) return textResult(refused);
 				if (off) {
-					return textResult({ ok: false, text: "Not flagged: the user turned memory off for this session with /memory off.", display: { glyph: "◇", tone: "dim", headline: "not flagged · memory is off in this session" } });
+					return textResult({ ok: false, text: "Not flagged: the user turned memory off for this session with /mem off.", display: { glyph: "◇", tone: "dim", headline: "not flagged · memory is off in this session" } });
 				}
 				const result = await flag(store, params, { sessionId: ctx.sessionManager.getSessionId(), messageId: lastUserMessageId(ctx) }, now());
 				if (result.ok) {
@@ -624,7 +624,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			renderResult,
 		});
 
-		/** `/memory off` and `/memory on`. Entries are still injected and delivered either way. */
+		/** `/mem off` and `/mem on`. Entries are still injected and delivered either way. */
 		async function setOff(ctx: ExtensionContext, value: boolean): Promise<MemoryDisplay> {
 			if (off === value) return { glyph: "○", tone: "dim", headline: `memory already ${value ? "off" : "on"} for this session`, open: true };
 			off = value;
@@ -633,17 +633,17 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 				await store.ensureFormat();
 				const line: SessionLine = { session: ctx.sessionManager.getSessionId(), off: value };
 				await appendJsonLine(store.sessionsPath(), line);
-				// A counted session leaves the review queue, and comes back with /memory on.
+				// A counted session leaves the review queue, and comes back with /mem on.
 				if (counted) await bumpCounters({ sessions: value ? -1 : 1 }).catch(() => {});
 			}
 			updateStatus(ctx);
 			const notes = value
-				? ["no citations, flags, or counters · not reviewed · past-chat search skips it", "entries still apply and still arrive with tool results · /memory on undoes this"]
+				? ["no citations, flags, or counters · not reviewed · past-chat search skips it", "entries still apply and still arrive with tool results · /mem on undoes this"]
 				: ["citations, flags, and counters resume · the review reads it again"];
 			return { glyph: "○", tone: "dim", headline: `memory ${value ? "off" : "on"} for this session`, notes, open: true };
 		}
 
-		/** `/memory review`: one model call per unreviewed session, outside the conversation. */
+		/** `/mem review`: one model call per unreviewed session, outside the conversation. */
 		async function review(ctx: ExtensionContext): Promise<MemoryDisplay> {
 			const model = settings.review.model ? findReviewModel(ctx.modelRegistry.getAll(), settings.review.model) : ctx.model;
 			if (!model) {
@@ -746,7 +746,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			show,
 			now,
 			settings: async (ctx) => {
-				if (ctx.mode !== "tui" || !ctx.hasUI) return { glyph: "○", tone: "dim", headline: `memory settings · ${settingsPath}`, notes: [...(await settingsLines(settingsPath)), "change them with /memory settings in the TUI, or under \"memory\" in that file"], open: true };
+				if (ctx.mode !== "tui" || !ctx.hasUI) return { glyph: "○", tone: "dim", headline: `memory settings · ${settingsPath}`, notes: [...(await settingsLines(settingsPath)), "change them with /mem settings in the TUI, or under \"sethlopez/pi-mem\" in that file"], open: true };
 				const { changes, errors } = await settingsMenu(ctx, settingsPath);
 				if (errors.length > 0) return { glyph: "◇", tone: "warning", headline: "memory settings not all saved", notes: errors, open: true };
 				if (changes.length === 0) return { glyph: "○", tone: "dim", headline: "memory settings unchanged", open: true };
@@ -797,7 +797,7 @@ function describeEnd(entry: Entry): string {
 }
 
 function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
-	pi.registerCommand("memory", {
+	pi.registerCommand("mem", {
 		description: "Memory status. Also: review, digest, undo-review, settings, list [global|project], show <slug>, renew <slug>, forget <slug>, restore <slug> [version], relink <old-path>, off, on",
 		getArgumentCompletions: async (prefix) => {
 			const [sub, rest] = prefix.split(/\s+/, 2);
@@ -860,14 +860,14 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 				}
 				case "show": {
 					if (!rest[0]) {
-						ctx.ui.notify("Usage: /memory show <slug>. See /memory list for slugs.", "warning");
+						ctx.ui.notify("Usage: /mem show <slug>. See /mem list for slugs.", "warning");
 						return;
 					}
 					const slug = rest[0].toLowerCase();
 					const { entries } = await store.loadAll();
 					const entry = entries.find((e) => e.slug === slug);
 					if (!entry) {
-						ctx.ui.notify(`No active entry "${slug}". Archived entries: /memory restore.`, "warning");
+						ctx.ui.notify(`No active entry "${slug}". Archived entries: /mem restore.`, "warning");
 						return;
 					}
 					const origin: string[] = [];
@@ -885,7 +885,7 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 				}
 				case "renew": {
 					if (!rest[0]) {
-						ctx.ui.notify("Usage: /memory renew <slug>", "warning");
+						ctx.ui.notify("Usage: /mem renew <slug>", "warning");
 						return;
 					}
 					let result = await renewEntry(store, { slug: rest[0] }, deps.now());
@@ -899,7 +899,7 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 				}
 				case "forget": {
 					if (!rest[0]) {
-						ctx.ui.notify("Usage: /memory forget <slug>", "warning");
+						ctx.ui.notify("Usage: /mem forget <slug>", "warning");
 						return;
 					}
 					const result = await forget(store, undefined, { slug: rest[0] }, deps.now());
@@ -909,7 +909,7 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 				}
 				case "restore": {
 					if (!rest[0]) {
-						ctx.ui.notify("Usage: /memory restore <slug> [version]", "warning");
+						ctx.ui.notify("Usage: /mem restore <slug> [version]", "warning");
 						return;
 					}
 					let result = await restore(store, undefined, { slug: rest[0], version: rest[1] }, deps.now());
@@ -939,7 +939,7 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 					return;
 				case "relink": {
 					if (!rest[0]) {
-						ctx.ui.notify("Usage: /memory relink <old-path>", "warning");
+						ctx.ui.notify("Usage: /mem relink <old-path>", "warning");
 						return;
 					}
 					deps.show(ctx, await deps.relink(ctx, rest.join(" ")));
@@ -954,7 +954,7 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 					deps.show(ctx, await deps.settings(ctx));
 					return;
 				default:
-					ctx.ui.notify(`Unknown subcommand "${sub}". Use /memory, or /memory ${SUBCOMMANDS.join("|")}.`, "warning");
+					ctx.ui.notify(`Unknown subcommand "${sub}". Use /mem, or /mem ${SUBCOMMANDS.join("|")}.`, "warning");
 			}
 		},
 	});

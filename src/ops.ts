@@ -276,7 +276,7 @@ export async function remember(store: Store, session: SessionInfo, params: Remem
 		const reason = prepared.entry.pendingReasons.join("; ");
 		return {
 			ok: true,
-			text: `Saved as pending at ${where}: ${reason}. It is not active; the user confirms it in the next /memory review. Tell the user it is held for review and why.`,
+			text: `Saved as pending at ${where}: ${reason}. It is not active; the user confirms it in the next /mem review. Tell the user it is held for review and why.`,
 			display: { glyph: "◆", tone: "warning", headline: `${scope} memory held for review · ${where}`, body, notes: [`held: ${reason}`] },
 		};
 	}
@@ -405,7 +405,7 @@ export async function forget(store: Store, session: SessionInfo | undefined, par
 		if (!verified.ok) return rejected(verified.reason);
 		evidence = verified.evidence;
 	} else {
-		evidence = { via: "manual", quote: `/memory forget ${slug}` };
+		evidence = { via: "manual", quote: `/mem forget ${slug}` };
 	}
 	const { entries } = await store.loadAll();
 	const entry = findActive(entries, slug);
@@ -475,7 +475,7 @@ export async function restore(store: Store, session: SessionInfo | undefined, pa
 		if (!verified.ok) return rejected(verified.reason);
 		evidence = verified.evidence;
 	} else {
-		evidence = { via: "manual", quote: `/memory restore ${slug}${params.version ? ` ${params.version}` : ""}` };
+		evidence = { via: "manual", quote: `/mem restore ${slug}${params.version ? ` ${params.version}` : ""}` };
 	}
 
 	const versions = (await store.loadArchiveAll()).filter((a) => a.slug === slug);
@@ -756,16 +756,16 @@ export async function logCitations(store: Store, slugs: string[], session: strin
 }
 
 /**
- * `/memory renew <slug>`: one renewal step, not rate-limited. A fixed entry needs `until`, the new
+ * `/mem renew <slug>`: one renewal step, not rate-limited. A fixed entry needs `until`, the new
  * end the user gives.
  */
 export async function renewEntry(store: Store, params: { slug: string; until?: string }, now = new Date()): Promise<OpResult> {
 	if (store.readOnlyFormat) return rejected("memory is read-only (written by a newer version of this extension)");
 	const slug = params.slug.trim().toLowerCase();
 	const entry = findActive((await store.loadAll()).entries, slug);
-	if (!entry) return rejected(`no active entry named "${slug}". Archived entries come back with /memory restore.`);
+	if (!entry) return rejected(`no active entry named "${slug}". Archived entries come back with /mem restore.`);
 	const where = store.displayPath(entry.path);
-	const changes: Record<string, unknown> = { evidence: trimEvidence([...entry.evidence, { via: "manual", at: iso(now), quote: `/memory renew ${slug}` }]) };
+	const changes: Record<string, unknown> = { evidence: trimEvidence([...entry.evidence, { via: "manual", at: iso(now), quote: `/mem renew ${slug}` }]) };
 	let note: string;
 	if (params.until) {
 		const expiry = computeExpiry(params.until, now);

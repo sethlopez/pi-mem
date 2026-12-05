@@ -176,7 +176,7 @@ async function promote(ctx: ChangeContext, entry: Entry, c: Extract<HeldChange, 
 	await ctx.backup(path);
 	const after = await writePromotion(ctx.worktree, target.path, text, c.heading);
 	await ctx.written?.(path, after);
-	const where = await retire(ctx, entry, "promoted", { via: "manual", at: iso(ctx.now), quote: `/memory digest: promoted to ${path}` });
+	const where = await retire(ctx, entry, "promoted", { via: "manual", at: iso(ctx.now), quote: `/mem digest: promoted to ${path}` });
 	return { ok: true, note: `written to ${path} (uncommitted; see git diff); ${entry.slug} archived (${where})` };
 }
 
@@ -187,7 +187,7 @@ async function toGlobal(ctx: ChangeContext, entry: Entry): Promise<ChangeOutcome
 	if (text === undefined) return { ok: false, reason: `${entry.slug} was just archived by another session` };
 	const target = ctx.store.entryPath("global", entry.slug);
 	await ctx.backup(target);
-	const content = updateEntryText(text, { evidence: trimEvidence([...entry.evidence, { via: "manual", at: iso(ctx.now), quote: "/memory digest: moved to global" }]) });
+	const content = updateEntryText(text, { evidence: trimEvidence([...entry.evidence, { via: "manual", at: iso(ctx.now), quote: "/mem digest: moved to global" }]) });
 	if (!(await atomicCreate(target, content))) return { ok: false, reason: `a global entry named "${entry.slug}" already exists` };
 	await ctx.backup(entry.path);
 	await fs.rm(entry.path, { force: true });

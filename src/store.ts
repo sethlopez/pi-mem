@@ -44,7 +44,7 @@ export interface SessionLine {
 	started?: string;
 	/** A headless session: print or json mode, which is how sub-agents run. The review skips it. */
 	subagent?: boolean;
-	/** Set by `/memory off`, cleared by `/memory on`. The review and transcript search skip it. */
+	/** Set by `/mem off`, cleared by `/mem on`. The review and transcript search skip it. */
 	off?: boolean;
 }
 

@@ -1,5 +1,5 @@
 /**
- * `/memory settings`: the `memory` settings as a list like pi's `/settings`, built from pi's own
+ * `/mem settings`: the `sethlopez/pi-mem` settings as a list like pi's `/settings`, built from pi's own
  * `SettingsList`. Each row shows its value and whether it is the default. Choosing the default
  * removes the key from `settings.json` instead of writing the value, so a later change to a
  * default reaches the user.
@@ -8,7 +8,7 @@
 import { homedir } from "node:os";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Component, fuzzyFilter, getKeybindings, type SettingItem, SettingsList, type SettingsListTheme, SelectList, type SelectListTheme } from "@earendil-works/pi-tui";
-import { MIN_REVIEW_CONTEXT } from "./settings.ts";
+import { MIN_REVIEW_CONTEXT, SETTINGS_KEY } from "./settings.ts";
 import { defaultValue, readMemoryOverrides, type SettingKey, SETTING_KEYS, writeMemorySetting } from "./settingsfile.ts";
 
 interface Spec {
@@ -23,12 +23,12 @@ const tokens = (n: number) => (n >= 1_000_000 ? `${n / 1_000_000}M` : n >= 1000 
 const bytes = (n: number) => (n >= 1024 ? `${n / 1024} KB` : `${n} B`);
 
 const SPECS: Record<SettingKey, Spec> = {
-	"review.model": { label: "Review model", about: "The model /memory review calls. Unset, the review uses the session's current model." },
+	"review.model": { label: "Review model", about: "The model /mem review calls. Unset, the review uses the session's current model." },
 	"review.autoApply": { label: "Apply review changes", about: `on: the review saves new entries, renewals, and safe changes itself. off: everything waits in the digest. A model with under ${MIN_REVIEW_CONTEXT / 1000}K context only proposes either way.` },
-	"reminder.sessions": { label: "Remind after sessions", about: "Notify when this many sessions wait for /memory review.", choices: [2, 3, 5, 10, 20] },
-	"reminder.flags": { label: "Remind after flags", about: "Notify when this many flags wait for /memory review.", choices: [5, 10, 20, 50] },
+	"reminder.sessions": { label: "Remind after sessions", about: "Notify when this many sessions wait for /mem review.", choices: [2, 3, 5, 10, 20] },
+	"reminder.flags": { label: "Remind after flags", about: "Notify when this many flags wait for /mem review.", choices: [5, 10, 20, 50] },
 	"reminder.tokens": { label: "Remind after tokens", about: "Notify when unreviewed sessions add up to this many new tokens (cache reads not counted).", choices: [200_000, 500_000, 1_000_000, 2_000_000], format: tokens },
-	"review.tokenBudget": { label: "Review token budget", about: "Input tokens one /memory review run may spend. Sessions left over wait for the next run.", choices: [50_000, 100_000, 200_000, 500_000, 1_000_000], format: tokens },
+	"review.tokenBudget": { label: "Review token budget", about: "Input tokens one /mem review run may spend. Sessions left over wait for the next run.", choices: [50_000, 100_000, 200_000, 500_000, 1_000_000], format: tokens },
 	"review.minMessages": { label: "Minimum user messages", about: "User messages a session needs before it counts and is reviewed.", choices: [2, 3, 5, 10] },
 	scopeBudgetBytes: { label: "Prompt budget per scope", about: "Entry text injected per scope (global, project). Entries past it show as index lines. Applies from the next conversation.", choices: [2048, 4096, 8192, 16_384], format: bytes },
 };
@@ -68,7 +68,7 @@ export async function settingsLines(path: string): Promise<string[]> {
 	const set = await readMemoryOverrides(path);
 	return SETTING_KEYS.map((key) => {
 		const value = set.has(key) ? set.get(key) : defaultValue(key);
-		return `${SPECS[key].label}: ${label(key, value)}${set.has(key) ? "  (memory." + key + ")" : ""}`;
+		return `${SPECS[key].label}: ${label(key, value)}${set.has(key) ? `  (${SETTINGS_KEY}.${key})` : ""}`;
 	});
 }
 

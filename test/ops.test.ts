@@ -238,7 +238,7 @@ describe("citation and renewal", () => {
 		assert.equal(after.expires, before.expires);
 		assert.equal(after.renewals, 0);
 	});
-	it("/memory renew steps without a rate limit and asks for a new end on fixed entries", async () => {
+	it("/mem renew steps without a rate limit and asks for a new end on fixed entries", async () => {
 		const store = fresh();
 		await remember(store, session(SAY), { title: "Skip integration", text: "Skip integration tests.", quote: SAY }, day(1));
 		assert.ok((await renewEntry(store, { slug: "skip-integration" }, day(1, 13))).ok);

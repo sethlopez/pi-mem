@@ -558,13 +558,13 @@ describe("records, transcripts, and flags", () => {
 		}
 	});
 
-	it("/memory off stops citations, flags, and counters, keeps injection, and hides the session from search", async () => {
+	it("/mem off stops citations, flags, and counters, keeps injection, and hides the session from search", async () => {
 		const h = await createHarness();
 		try {
 			seed(join(h.memoryRoot, "global"), "no-emoji", "Never use emoji in commit messages.");
 			await h.runtime.newSession();
 			await h.bind();
-			await h.runtime.session.prompt("/memory off");
+			await h.runtime.session.prompt("/mem off");
 			h.respond("Done [mem: no-emoji].");
 			await h.runtime.session.prompt("the secret word is marmalade");
 			h.respond({ tool: "flag", args: { note: "maybe" } }, "ok");
@@ -632,7 +632,7 @@ describe("review", () => {
 
 			const asked = h.requests.length;
 			h.respond(...Array.from({ length: 5 }, () => reviewer));
-			await h.runtime.session.prompt("/memory review");
+			await h.runtime.session.prompt("/mem review");
 			assert.equal(h.requests.length - asked, 5, "one model call per session");
 			// The review calls never enter this conversation.
 			assert.equal(h.runtime.session.sessionManager.getEntries().filter((e) => e.type === "message").length, 0);
@@ -647,7 +647,7 @@ describe("review", () => {
 			assert.equal(JSON.parse(readFileSync(join(proj, "counters.json"), "utf8")).sessions, 0);
 			assert.equal(Object.keys(JSON.parse(readFileSync(join(proj, "reviews.json"), "utf8")).sessions).length, 5);
 
-			await h.runtime.session.prompt("/memory undo-review");
+			await h.runtime.session.prompt("/mem undo-review");
 			assert.equal(existsSync(join(proj, "entries", "format-before-commit.md")), false);
 			assert.equal(existsSync(join(proj, "reviews.json")), before.get("reviews.json") ?? false);
 			assert.equal(JSON.parse(readFileSync(join(proj, "counters.json"), "utf8")).sessions, 5);
@@ -659,13 +659,13 @@ describe("review", () => {
 	it("with autoApply off, the review ends in the digest, which shows each item's evidence and applies the selection", async () => {
 		const h = await createHarness();
 		try {
-			writeFileSync(join(h.dir, "agent", "settings.json"), JSON.stringify({ memory: { review: { autoApply: false } } }));
+			writeFileSync(join(h.dir, "agent", "settings.json"), JSON.stringify({ "sethlopez/pi-mem": { review: { autoApply: false } } }));
 			await fiveSessions(h);
 			const proj = await projectDir(h);
 			h.respond(...Array.from({ length: 5 }, () => reviewer));
 			// The digest dialog: select the item under the cursor, then apply.
 			h.customKeys.push([" ", "\r"]);
-			await h.runtime.session.prompt("/memory review");
+			await h.runtime.session.prompt("/mem review");
 			// Wrapped lines rejoined, to match text across the wrap.
 			const dialog = (h.confirms.at(-1)?.message ?? "").replace(/\n {7}(?=\S)/g, " ");
 			assert.match(dialog, /memory digest · 1 item/);
@@ -677,14 +677,14 @@ describe("review", () => {
 			const shown = h.runtime.session.sessionManager.getEntries().filter((e) => e.type === "custom" && e.customType === "pi-mem/display");
 			assert.match((shown.at(-1) as { data: { headline: string } }).data.headline, /memory digest · 1 activated/);
 
-			// Nothing left: /memory digest says so without a dialog.
+			// Nothing left: /mem digest says so without a dialog.
 			const dialogs = h.confirms.length;
-			await h.runtime.session.prompt("/memory digest");
+			await h.runtime.session.prompt("/mem digest");
 			assert.equal(h.confirms.length, dialogs);
 			// Undo reverses the digest first, then the review.
-			await h.runtime.session.prompt("/memory undo-review");
+			await h.runtime.session.prompt("/mem undo-review");
 			assert.match(readFileSync(join(proj, "entries", "format-before-commit.md"), "utf8"), /status: pending/);
-			await h.runtime.session.prompt("/memory undo-review");
+			await h.runtime.session.prompt("/mem undo-review");
 			assert.equal(existsSync(join(proj, "entries", "format-before-commit.md")), false);
 		} finally {
 			await h.dispose();
@@ -708,7 +708,7 @@ describe("review", () => {
 			// The merge is checked against entries as they are after the save, so it is held.
 			h.respond(...Array.from({ length: 5 }, () => merge));
 			h.customKeys.push(["\u001b"]);
-			await h.runtime.session.prompt("/memory review");
+			await h.runtime.session.prompt("/mem review");
 			const dialog = (h.confirms.at(-1)?.message ?? "").replace(/\n {7}(?=\S)/g, " ");
 			assert.match(dialog, /merge · project formatter → format-before-commit/);
 			assert.match(dialog, new RegExp(`keep format-before-commit: Run the formatter before every commit\\.\\s+you said "${RULE}" \\(session [0-9a-f]{8}`));
@@ -735,7 +735,7 @@ describe("review", () => {
 				return true;
 			}) as typeof process.stdout.write;
 			try {
-				await h.runtime.session.prompt("/memory review");
+				await h.runtime.session.prompt("/mem review");
 			} finally {
 				process.stdout.write = write;
 			}

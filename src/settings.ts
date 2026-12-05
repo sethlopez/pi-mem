@@ -1,7 +1,10 @@
-/** The `memory` key of pi's global settings file. A project's `.pi/settings.json` is never read. */
+/** The `sethlopez/pi-mem` key of pi's global settings file. A project's `.pi/settings.json` is never read. */
 
 import { readFileSync } from "node:fs";
 import { DEFAULT_SCOPE_BUDGET_BYTES } from "./block.ts";
+
+/** The key in pi's global `settings.json` that holds this extension's settings. */
+export const SETTINGS_KEY = "sethlopez/pi-mem";
 
 export interface ReminderThresholds {
 	sessions: number;
@@ -49,7 +52,7 @@ interface RawMemorySettings {
 export function readSettings(path: string): Settings {
 	let raw: RawMemorySettings = {};
 	try {
-		raw = (JSON.parse(readFileSync(path, "utf8")) as { memory?: RawMemorySettings }).memory ?? {};
+		raw = ((JSON.parse(readFileSync(path, "utf8")) as Record<string, RawMemorySettings | undefined>)[SETTINGS_KEY]) ?? {};
 	} catch {
 		// No settings file or no memory key: defaults.
 	}
