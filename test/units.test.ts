@@ -25,6 +25,13 @@ describe("slugs", () => {
 		assert.equal(slugify("Café  — résumé"), "cafe-resume");
 		assert.equal(slugify("!!!"), "");
 	});
+	it("cuts long titles at a word boundary", () => {
+		assert.equal(slugify("Verify SSH URL matches SSH config before pushing"), "verify-ssh-url-matches");
+		assert.equal(slugify("exactly twenty four char"), "exactly-twenty-four-char");
+		assert.equal(slugify("a".repeat(40)), "a".repeat(24));
+		assert.equal(slugify("Verify SSH URL matches SSH config before pushing", 60), "verify-ssh-url-matches-ssh-config-before-pushing", "records may run longer");
+		assert.ok(isValidSlug("verify-ssh-url-matches-ssh-config-before-pushing"), "existing longer slugs stay valid");
+	});
 	it("validates", () => {
 		assert.ok(isValidSlug("a-b-1"));
 		assert.ok(!isValidSlug("A-b"));

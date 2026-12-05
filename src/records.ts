@@ -6,7 +6,7 @@
 
 import { join } from "node:path";
 import { parse, stringify } from "yaml";
-import { normalizeText, slugify } from "./entry.ts";
+import { MAX_SLUG_CHARS, normalizeText, slugify } from "./entry.ts";
 import { appendJsonLine, atomicCreate, listFiles, readText } from "./fsutil.ts";
 import type { OpResult } from "./ops.ts";
 import { checkStoredText } from "./safety.ts";
@@ -36,7 +36,7 @@ export async function record(store: Store, params: RecordParams, ctx: { sessionI
 	const body = params.body.trim();
 	if (!body) return refused("body is empty", "record not saved · empty");
 	if (body.length > MAX_RECORD_CHARS) return refused(`body is ${body.length} characters; the limit is ${MAX_RECORD_CHARS}. Keep the result, not the raw output.`, "record not saved · too long");
-	const slug = slugify(title);
+	const slug = slugify(title, MAX_SLUG_CHARS);
 	if (!slug) return refused("title must contain letters or digits", "record not saved · bad title", body);
 	const unsafe = checkStoredText({ title, body }, { injection: true });
 	if (unsafe) return refused(unsafe, `record not saved · ${unsafe.split(/[.(]/)[0]}`, body);

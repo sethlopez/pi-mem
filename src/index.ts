@@ -469,7 +469,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			].join("\n"),
 			promptSnippet: "Save an instruction or preference the user scoped beyond the current task",
 			parameters: Type.Object({
-				title: Type.String({ description: "Short title. The slug is made from it." }),
+				title: Type.String({ description: "Short title, a few words. The slug is made from it and cut to 24 characters, so keep it to two or three words." }),
 				text: Type.String({ description: "The instruction as it should be followed, at most 600 characters." }),
 				quote: Type.String({ description: "The user's exact words asking for it." }),
 				kind: Type.Optional(stringEnum(KINDS, "instruction (default), preference, fact, or lesson")),

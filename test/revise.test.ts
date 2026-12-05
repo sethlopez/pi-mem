@@ -93,7 +93,7 @@ describe("why", () => {
 		const store = fresh();
 		await saved(store, { why: WHY });
 		const r = await recall(store, "staging database", { sources: ["entries"] });
-		assert.equal(r.hits[0]?.slug, "no-local-integration-tests");
+		assert.equal(r.hits[0]?.slug, "no-local-integration");
 		assert.match(r.text, /why: They write/);
 	});
 
@@ -101,7 +101,7 @@ describe("why", () => {
 		const store = fresh();
 		await saved(store);
 		const s = session(SAY, "still never run the integration tests locally");
-		const r = await remember(store, s, { title: "x", text: TEXT, quote: "still never run the integration tests locally", renews: "no-local-integration-tests", why: WHY }, LATER);
+		const r = await remember(store, s, { title: "x", text: TEXT, quote: "still never run the integration tests locally", renews: "no-local-integration", why: WHY }, LATER);
 		assert.ok(r.ok && /use revise/.test(r.text), r.text);
 		assert.equal((await store.load("project")).entries[0]?.why, undefined);
 	});

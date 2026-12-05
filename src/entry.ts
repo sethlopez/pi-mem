@@ -10,6 +10,9 @@ import { type Document, isMap, isSeq, parseDocument, YAMLMap } from "yaml";
 
 export const ENTRY_FORMAT = 1;
 export const MAX_BODY_CHARS = 600;
+/** New entry slugs are cut to this, at a word boundary: entries get cited, so they stay short. */
+const MAX_ENTRY_SLUG_CHARS = 24;
+/** Record slugs only name a file, so they may run longer. Also the most any slug may be, so older entries keep their names. */
 export const MAX_SLUG_CHARS = 60;
 /** An entry's reason: one sentence, a tweet at most. */
 export const MAX_WHY_CHARS = 140;
@@ -105,16 +108,18 @@ export function dedupeKey(body: string): string {
 	);
 }
 
-export function slugify(title: string): string {
+export function slugify(title: string, max = MAX_ENTRY_SLUG_CHARS): string {
 	const slug = title
 		.normalize("NFKD")
 		.replace(/[\u0300-\u036f]/g, "")
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, "-")
-		.replace(/^-+|-+$/g, "")
-		.slice(0, MAX_SLUG_CHARS)
-		.replace(/-+$/, "");
-	return slug;
+		.replace(/^-+|-+$/g, "");
+	if (slug.length <= max) return slug;
+	// Cut at the last whole word that fits; a single over-long word is cut mid-word.
+	const cut = slug.slice(0, max + 1);
+	const lastHyphen = cut.lastIndexOf("-");
+	return (lastHyphen > 0 ? cut.slice(0, lastHyphen) : cut.slice(0, max)).replace(/-+$/, "");
 }
 
 export function isValidSlug(slug: string): boolean {
