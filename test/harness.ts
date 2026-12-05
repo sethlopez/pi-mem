@@ -51,7 +51,7 @@ function stubUI(notices: string[]): ExtensionUIContext {
 	return ui as unknown as ExtensionUIContext;
 }
 
-export async function createHarness(opts: { contextFile?: string } = {}): Promise<Harness> {
+export async function createHarness(opts: { contextFile?: string; now?: () => Date } = {}): Promise<Harness> {
 	const dir = mkdtempSync(join(tmpdir(), "pimem-e2e-"));
 	const agentDir = join(dir, "agent");
 	const cwd = join(dir, "proj");
@@ -71,7 +71,7 @@ export async function createHarness(opts: { contextFile?: string } = {}): Promis
 			return next ? next() : fauxAssistantMessage("ok");
 		}),
 	);
-	const extension = createMemoryExtension({ root: memoryRoot, settingsPath: join(agentDir, "settings.json") });
+	const extension = createMemoryExtension({ root: memoryRoot, settingsPath: join(agentDir, "settings.json"), now: opts.now });
 
 	const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
 		const services = await createAgentSessionServices({

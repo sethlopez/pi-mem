@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BLOCK_ENTRY } from "../src/index.ts";
@@ -206,6 +206,62 @@ describe("session start", () => {
 			assert.equal(entries.length, 200);
 			assert.ok(ours < 50, `maintenance and load took ${ours.toFixed(1)} ms`);
 			assert.ok(median < 2000, `newSession median ${median.toFixed(1)} ms`);
+		} finally {
+			await h.dispose();
+		}
+	});
+});
+
+describe("citation", () => {
+	it("a cited entry renews by one window at the next fresh block, once for four citations in a day", async () => {
+		let clock = new Date(2026, 11, 1, 10, 0, 0);
+		const h = await createHarness({ now: () => clock });
+		try {
+			const proj = await projectDir(h);
+			mkdirSync(join(proj, "entries"), { recursive: true });
+			const created = clock.toISOString().replace(/\.\d{3}Z$/, "Z");
+			const expires = new Date(clock.getTime() + 7 * 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+			const file = join(proj, "entries", "use-pnpm.md");
+			writeFileSync(file, `---\nformat: 1\nslug: use-pnpm\nkind: instruction\ncreated: ${created}\nexpires: ${expires}\nrenewable: true\nrenewals: 0\nlastRenewed: ${created}\n---\n\nUse pnpm, not npm.\n`);
+
+			clock = new Date(2026, 11, 5, 9, 0, 0);
+			await h.runtime.newSession();
+			await h.bind();
+			h.respond("Using pnpm [mem: use-pnpm].", "Again [mem: use-pnpm] and [mem: made-up].", "Still [mem: use-pnpm].", "Last [mem: use-pnpm].");
+			for (let i = 0; i < 4; i++) {
+				await h.runtime.session.prompt(`install ${i}`);
+				clock = new Date(clock.getTime() + 3_600_000);
+			}
+			assert.match(memorySection(h.requests[0]!) ?? "", /cite it in your chat reply as \[mem: <slug>\]/);
+			const events = readFileSync(join(proj, "events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+			assert.equal(events.length, 4);
+			assert.ok(events.every((e) => e.type === "cite" && e.slug === "use-pnpm" && /^[0-9a-f]{8}$/.test(e.message)));
+			// Nothing moves until the next fresh block.
+			assert.match(readFileSync(file, "utf8"), new RegExp(`expires: ${expires}`));
+
+			await h.runtime.newSession();
+			await h.bind();
+			const text = readFileSync(file, "utf8");
+			const firstCite = new Date(2026, 11, 5, 9, 0, 0).getTime();
+			const moved = new Date(firstCite + 7 * 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+			assert.match(text, new RegExp(`expires: ${moved}`));
+			assert.match(text, /renewals: 1\n/);
+			await h.runtime.session.prompt("next");
+			assert.match(memorySection(h.requests.at(-1)!) ?? "", new RegExp(`planned end ${moved.slice(0, 10)}`));
+		} finally {
+			await h.dispose();
+		}
+	});
+
+	it("print-mode sessions log no citations", async () => {
+		const h = await createHarness();
+		try {
+			seed(join(h.memoryRoot, "global"), "no-emoji", "Never use emoji in commit messages.");
+			await h.runtime.newSession();
+			await h.bind("print");
+			h.respond("Done [mem: no-emoji].");
+			await h.runtime.session.prompt("commit");
+			assert.equal(existsSync(join(h.memoryRoot, "global", "events.jsonl")), false);
 		} finally {
 			await h.dispose();
 		}

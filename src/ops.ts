@@ -27,7 +27,7 @@ import { appendJsonLine, atomicCreate, atomicWrite, readText, tryLock } from "./
 import { type BranchEntry, verifyQuote } from "./quote.ts";
 import { checkStoredText, findInContextFiles } from "./safety.ts";
 import type { ArchivedEntry, ScopeEvent, Store } from "./store.ts";
-import { DAY_MS, iso, parseIso, parseUntil, renew, RENEWAL_WINDOWS_DAYS, stamp } from "./time.ts";
+import { DAY_MS, iso, mayRenew, parseIso, parseUntil, renew, RENEWAL_WINDOWS_DAYS, stamp } from "./time.ts";
 
 export const DEFAULT_WINDOW_DAYS = RENEWAL_WINDOWS_DAYS[0];
 
@@ -520,16 +520,121 @@ export async function recall(store: Store, query: string, sources: RecallSource[
 export interface MaintenanceResult {
 	/** Entries archived because they expired. */
 	expired: Array<{ scope: Scope; slug: string; path: string }>;
+	/** Entries a folded citation renewed. */
+	renewed: Array<{ scope: Scope; slug: string; expires?: string }>;
 	/** Scopes whose lock was held by another session, so maintenance was skipped there. */
 	skipped: Scope[];
 }
 
 /**
- * Session-start upkeep for a fresh block. Per scope, under its lock: record first-seen times of
- * hand-written entries, then archive entries whose end has passed. A held lock skips the scope.
+ * Applies citations logged since the last fold, in log order and rate-limited, then saves how far
+ * the log was read. Runs under the scope's lock. Each citation's time is the renewal's base time.
+ */
+async function foldCitations(store: Store, scope: Scope, entries: Entry[]): Promise<Array<{ slug: string; expires?: string }>> {
+	const { events, offset } = await store.unfoldedEvents(scope);
+	const renewed: Array<{ slug: string; expires?: string }> = [];
+	const bySlug = new Map(entries.map((e) => [e.slug, e]));
+	const states = new Map<string, Parameters<typeof mayRenew>[0]>();
+	for (const event of events) {
+		if (event?.type !== "cite") continue;
+		const entry = bySlug.get(event.slug);
+		const at = parseIso(event.at);
+		if (!entry || !at || entry.status !== "active") continue;
+		const state = states.get(entry.slug) ?? { expires: entry.expires, renewals: entry.renewals, lastRenewed: entry.lastRenewed, created: entry.created, renewable: entry.renewable };
+		if (!mayRenew(state, at)) continue;
+		states.set(entry.slug, { ...state, ...renew(state, at) });
+	}
+	for (const [slug, state] of states) {
+		const entry = bySlug.get(slug);
+		if (!entry) continue;
+		const text = await readText(entry.path);
+		if (text === undefined) continue;
+		await atomicWrite(entry.path, updateEntryText(text, { expires: state.expires, renewals: state.renewals, lastRenewed: state.lastRenewed }));
+		renewed.push({ slug, expires: state.expires });
+	}
+	if (events.length > 0) await store.saveFoldOffset(scope, offset);
+	return renewed;
+}
+
+/** The citation tag the preamble asks for. */
+export const CITATION = /\[mem: ([a-z0-9-]+)\]/g;
+
+/** Unique cited slugs in a reply's text, in order. */
+export function citedSlugs(text: string): string[] {
+	return [...new Set([...text.matchAll(CITATION)].map((m) => m[1] as string))];
+}
+
+/**
+ * Logs citations to each entry's scope. Unknown slugs are dropped, so a typo or an invented slug
+ * renews nothing. A cited entry that left the store since the block was built still logs to its
+ * archive's scope, for the review. Append-only: no lock.
+ */
+export async function logCitations(store: Store, slugs: string[], session: string, message: string, now = new Date()): Promise<string[]> {
+	if (store.readOnlyFormat || slugs.length === 0) return [];
+	const scopes = new Map<string, Scope>();
+	for (const e of (await store.loadAll()).entries) scopes.set(e.slug, e.scope);
+	if (slugs.some((s) => !scopes.has(s))) {
+		for (const e of await store.loadArchiveAll()) if (!scopes.has(e.slug)) scopes.set(e.slug, e.scope);
+	}
+	const logged: string[] = [];
+	for (const slug of slugs) {
+		const scope = scopes.get(slug);
+		if (!scope) continue;
+		const event: ScopeEvent = { type: "cite", slug, at: iso(now), session, message };
+		await appendJsonLine(store.eventsPath(scope), event);
+		logged.push(slug);
+	}
+	return logged;
+}
+
+/**
+ * `/memory renew <slug>`: one renewal step, not rate-limited. A fixed entry needs `until`, the new
+ * end the user gives.
+ */
+export async function renewEntry(store: Store, params: { slug: string; until?: string }, now = new Date()): Promise<OpResult> {
+	if (store.readOnlyFormat) return rejected("memory is read-only (written by a newer version of this extension)");
+	const slug = params.slug.trim().toLowerCase();
+	const entry = findActive((await store.loadAll()).entries, slug);
+	if (!entry) return rejected(`no active entry named "${slug}". Archived entries come back with /memory restore.`);
+	const where = store.displayPath(entry.path);
+	const changes: Record<string, unknown> = { evidence: trimEvidence([...entry.evidence, { via: "manual", at: iso(now), quote: `/memory renew ${slug}` }]) };
+	let note: string;
+	if (params.until) {
+		const expiry = computeExpiry(params.until, now);
+		if ("error" in expiry) return rejected(expiry.error);
+		Object.assign(changes, { expires: expiry.expires, renewable: expiry.renewable, lastRenewed: iso(now) });
+		note = endsNote({ ...entry, ...expiry });
+	} else if (!entry.expires) {
+		return { ok: true, text: `"${slug}" is permanent.`, display: { glyph: "○", tone: "dim", headline: `${entry.scope} memory already permanent · ${where}`, open: true } };
+	} else if (!entry.renewable) {
+		return {
+			ok: false,
+			text: `"${slug}" has a fixed end the user chose (${entry.expires}). It needs a new end.`,
+			display: { glyph: "◇", tone: "warning", headline: "memory not renewed · needs a new end date", body: entry.body },
+		};
+	} else {
+		const next = renew({ expires: entry.expires, renewals: entry.renewals, lastRenewed: entry.lastRenewed }, now);
+		Object.assign(changes, { expires: next.expires, renewals: next.renewals, lastRenewed: next.lastRenewed });
+		note = next.expires ? `${endsNote({ ...entry, expires: next.expires })} · renewal ${next.renewals} of ${RENEWAL_WINDOWS_DAYS.length}` : "now permanent";
+	}
+	const lock = await store.writeLock(entry.scope);
+	try {
+		const text = await readText(entry.path);
+		if (text === undefined) return rejected(`"${slug}" was just archived by another session`);
+		await atomicWrite(entry.path, updateEntryText(text, changes));
+	} finally {
+		await lock.release();
+	}
+	return { ok: true, text: `Renewed "${slug}" (${note}).`, display: { glyph: "◆", tone: "accent", headline: `${entry.scope} memory renewed · ${where}`, body: entry.body, notes: [note] } };
+}
+
+/**
+ * Session-start upkeep for a fresh block. Per scope, under its lock: fold logged citations into
+ * renewals, record first-seen times of hand-written entries, then archive entries whose end has
+ * passed. A held lock skips the scope.
  */
 export async function maintain(store: Store, now = new Date()): Promise<MaintenanceResult> {
-	const result: MaintenanceResult = { expired: [], skipped: [] };
+	const result: MaintenanceResult = { expired: [], renewed: [], skipped: [] };
 	if (store.readOnlyFormat) return result;
 	for (const scope of store.scopes()) {
 		const lock = await tryLock(store.lockPath(scope));
@@ -538,7 +643,12 @@ export async function maintain(store: Store, now = new Date()): Promise<Maintena
 			continue;
 		}
 		try {
-			const { entries } = await store.load(scope);
+			let { entries } = await store.load(scope);
+			const folded = await foldCitations(store, scope, entries);
+			if (folded.length > 0) {
+				result.renewed.push(...folded.map((f) => ({ scope, slug: f.slug, expires: f.expires })));
+				({ entries } = await store.load(scope));
+			}
 			const seen = await store.firstSeen(scope);
 			for (const entry of entries) {
 				if (entry.created || seen.has(entry.slug)) continue;

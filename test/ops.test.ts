@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { forget, maintain, recall, remember, restore, type SessionInfo } from "../src/ops.ts";
+import { citedSlugs, forget, logCitations, maintain, recall, remember, renewEntry, restore, type SessionInfo } from "../src/ops.ts";
 import { type BranchEntry, INPUT_MARKER, markerHash } from "../src/quote.ts";
 import { Store } from "../src/store.ts";
 
@@ -191,5 +191,67 @@ describe("concurrency", () => {
 		]);
 		assert.equal([a, b].filter((r) => r.ok).length, 1);
 		assert.equal((await store.load("project")).entries.length, 1);
+	});
+});
+
+describe("citation and renewal", () => {
+	const day = (n: number, h = 12) => new Date(2026, 11, n, h, 0, 0);
+
+	it("finds unique citation tags", () => {
+		assert.deepEqual(citedSlugs("Per [mem: a-b] and [mem: c], again [mem: a-b]. Not [mem: Bad] or [mem:x]."), ["a-b", "c"]);
+	});
+	it("folds citations once per day, by window, and never rewrites the log", async () => {
+		const store = fresh();
+		await remember(store, session(SAY), { title: "Skip integration", text: "Skip integration tests.", quote: SAY }, day(1));
+		const events = store.eventsPath("project");
+		// Too early: 2 days into a 7-day window.
+		await logCitations(store, ["skip-integration", "nope"], "s1", "aaaa0001", day(3));
+		let m = await maintain(store, day(3, 13));
+		assert.equal(m.renewed.length, 0);
+		// Four citations on day 5: one renewal, based on the first.
+		for (let h = 9; h < 13; h++) await logCitations(store, ["skip-integration"], "s1", `aaaa00${h}`, day(5, h));
+		const logBefore = readFileSync(events, "utf8");
+		assert.equal(logBefore.trim().split("\n").length, 5);
+		m = await maintain(store, day(5, 14));
+		assert.deepEqual(m.renewed.map((r) => r.slug), ["skip-integration"]);
+		let [e] = (await store.load("project")).entries;
+		assert.equal(e?.renewals, 1);
+		assert.equal(new Date(e!.expires!).getTime(), day(5, 9).getTime() + 7 * 86_400_000);
+		assert.equal(readFileSync(events, "utf8"), logBefore);
+		// Already-folded events do not count again.
+		m = await maintain(store, day(11));
+		[e] = (await store.load("project")).entries;
+		assert.equal(e?.renewals, 1);
+		// A torn line waits; complete lines after it fold.
+		writeFileSync(events, `${logBefore}{"type":"cite","slug":"skip-in`);
+		m = await maintain(store, day(12, 13));
+		assert.equal(m.renewed.length, 0);
+	});
+	it("logs citations of fixed entries but never moves them", async () => {
+		const store = fresh();
+		const said = "until friday, deploy only from the release branch";
+		await remember(store, session(said), { title: "Release", text: "Deploy only from release.", quote: said, until: "2026-12-31" }, day(1));
+		const before = (await store.load("project")).entries[0]!;
+		assert.deepEqual(await logCitations(store, ["release"], "s1", "m1", day(10)), ["release"]);
+		await maintain(store, day(11));
+		const after = (await store.load("project")).entries[0]!;
+		assert.equal(after.expires, before.expires);
+		assert.equal(after.renewals, 0);
+	});
+	it("/memory renew steps without a rate limit and asks for a new end on fixed entries", async () => {
+		const store = fresh();
+		await remember(store, session(SAY), { title: "Skip integration", text: "Skip integration tests.", quote: SAY }, day(1));
+		assert.ok((await renewEntry(store, { slug: "skip-integration" }, day(1, 13))).ok);
+		assert.ok((await renewEntry(store, { slug: "skip-integration" }, day(1, 14))).ok);
+		const e = (await store.load("project")).entries[0]!;
+		assert.equal(e.renewals, 2);
+		assert.equal(new Date(e.expires!).getTime(), day(1, 14).getTime() + 14 * 86_400_000);
+
+		const said = "until friday, deploy only from the release branch";
+		await remember(store, session(said), { title: "Release", text: "Deploy only from release.", quote: said, until: "2026-12-31" }, day(1));
+		const needs = await renewEntry(store, { slug: "release" }, day(2));
+		assert.ok(!needs.ok && /new end/.test(needs.display.headline));
+		assert.ok((await renewEntry(store, { slug: "release", until: "2027-01-15" }, day(2))).ok);
+		assert.match((await store.load("project")).entries.find((x) => x.slug === "release")!.expires!, /^2027-01-1[56]/);
 	});
 });

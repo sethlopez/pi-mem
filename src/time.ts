@@ -101,6 +101,31 @@ export function renew(state: RenewalState, base: Date): RenewalState {
 	return next;
 }
 
+function localDay(date: Date): string {
+	return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+export interface RateLimitState extends RenewalState {
+	created?: string;
+	renewable: boolean;
+}
+
+/**
+ * Whether a citation or review renewal at `at` counts. The entry must be renewable and not
+ * permanent, at least half of the window the renewal would grant must have passed since the last
+ * renewal (or creation), and no renewal may have happened earlier the same local calendar day.
+ * The fastest path to permanent is then 3.5 + 7 + 14 + 28 days.
+ */
+export function mayRenew(state: RateLimitState, at: Date): boolean {
+	if (!state.renewable || state.expires === undefined) return false;
+	const window = RENEWAL_WINDOWS_DAYS[state.renewals];
+	if (window === undefined) return false;
+	const last = parseIso(state.lastRenewed ?? state.created);
+	if (!last) return true;
+	if (localDay(last) === localDay(at)) return false;
+	return at.getTime() - last.getTime() >= (window * DAY_MS) / 2;
+}
+
 const DATE_FORMAT = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
 const TIME_FORMAT = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
 

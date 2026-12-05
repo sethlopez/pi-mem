@@ -18,7 +18,7 @@ function stringEnum<const T extends readonly string[]>(values: T, description?: 
 }
 import { type BuiltBlock, buildBlock, DEFAULT_SCOPE_BUDGET_BYTES } from "./block.ts";
 import { type Entry, KINDS, type ParseError, type Scope } from "./entry.ts";
-import { forget, type MemoryDisplay, maintain, type OpResult, recall, remember, restore, type SessionInfo } from "./ops.ts";
+import { citedSlugs, forget, logCitations, type MemoryDisplay, maintain, type OpResult, recall, remember, renewEntry, restore, type SessionInfo } from "./ops.ts";
 import { projectRoot, rootCommit } from "./project.ts";
 import { type BranchEntry, INPUT_MARKER, type InputMarker, markerHash } from "./quote.ts";
 import { renderDisplay } from "./render.ts";
@@ -204,6 +204,23 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			event.systemPromptOptions.sections[SECTION] = block.text;
 		});
 
+		// Citations: scan finished assistant replies, text blocks only, and log known slugs. Read in
+		// turn_end, not message_end, because only turn_end has the stored message's entry ID.
+		pi.on("turn_end", async (event, ctx) => {
+			if (ctx.mode !== "tui") return;
+			const message = event.message;
+			if (message.role !== "assistant" || message.stopReason === "aborted" || message.stopReason === "error") return;
+			const text = message.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n");
+			const slugs = citedSlugs(text);
+			if (slugs.length === 0) return;
+			await ready;
+			try {
+				await logCitations(store, slugs, ctx.sessionManager.getSessionId(), event.messageEntryId, now());
+			} catch (err) {
+				if (process.env.PI_MEM_DEBUG) ctx.ui.notify(`pi-mem citation log failed: ${(err as Error).message}`, "warning");
+			}
+		});
+
 		// Agent tools cannot write into the memory root. Entries without evidence are trusted as the
 		// user's own, and that trust depends on this.
 		pi.on("tool_call", (event, ctx) => {
@@ -365,7 +382,7 @@ interface CommandDeps {
 	refresh(ctx: ExtensionContext): Promise<void>;
 }
 
-const SUBCOMMANDS = ["list", "show", "forget", "restore"] as const;
+const SUBCOMMANDS = ["list", "show", "renew", "forget", "restore"] as const;
 
 function describeEnd(entry: Entry): string {
 	if (!entry.expires) return "permanent";
@@ -375,7 +392,7 @@ function describeEnd(entry: Entry): string {
 
 function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 	pi.registerCommand("memory", {
-		description: "Memory status. Also: list [global|project], show <slug>, forget <slug>, restore <slug> [version]",
+		description: "Memory status. Also: list [global|project], show <slug>, renew <slug>, forget <slug>, restore <slug> [version]",
 		getArgumentCompletions: async (prefix) => {
 			const [sub, rest] = prefix.split(/\s+/, 2);
 			if (rest === undefined) {
@@ -456,6 +473,20 @@ function registerCommands(pi: ExtensionAPI, deps: CommandDeps) {
 						...entry.evidence.map((ev) => `${ev.via}${ev.at ? ` ${new Date(ev.at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}` : ""}: "${ev.quote}"${ev.replyTo ? ` (answering: ${ev.replyTo})` : ""}`),
 					];
 					deps.show(ctx, { glyph: "◆", tone: "accent", headline: `${entry.scope} memory · ${store.displayPath(entry.path)}`, body: entry.body, notes });
+					return;
+				}
+				case "renew": {
+					if (!rest[0]) {
+						ctx.ui.notify("Usage: /memory renew <slug>", "warning");
+						return;
+					}
+					let result = await renewEntry(store, { slug: rest[0] }, deps.now());
+					if (!result.ok && /new end/.test(result.display.headline) && ctx.hasUI) {
+						const until = await ctx.ui.input("New end for this entry", "3d, friday, 2026-12-18, or permanent");
+						if (until) result = await renewEntry(store, { slug: rest[0], until }, deps.now());
+					}
+					deps.show(ctx, result.display);
+					await deps.refresh(ctx);
 					return;
 				}
 				case "forget": {

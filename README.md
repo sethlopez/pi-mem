@@ -3,9 +3,9 @@
 Private memory for pi, per project and global. It lives under `~/.pi/agent/memory/`, never
 inside a repository, and never changes the system prompt in the middle of a conversation.
 
-This is phase 1 of the design plan: the store, the snapshot, the `remember`, `forget`,
-`restore`, and `recall` tools, the safety checks, and the `/memory` commands. Citation, renewal
-from use, records, transcript search, flags, and the review are later phases.
+Phases 1 and 2 of the design plan are built: the store, the snapshot, the `remember`, `forget`,
+`restore`, and `recall` tools, the safety checks, the `/memory` commands, and citation-driven
+renewal. Path-scoped delivery, records, transcript search, flags, and the review are later phases.
 
 ## Install
 
@@ -34,6 +34,12 @@ Run `npm install` in this directory first.
 - **Expiry.** New entries last 7 days unless the user gave an end (`3d`, `friday`, `2026-12-18`,
   `permanent`). Restating an entry renews it: 7, 14, 28, then 56 days, then permanent. Expired
   entries move to `archive/`. Nothing is deleted.
+- **Citation.** The preamble asks the model to cite an entry it acts on as `[mem: <slug>]` in its
+  chat reply. In the TUI, each finished reply is scanned, and known slugs are appended to the
+  scope's `events.jsonl`. The next fresh block folds them in: a citation renews only when half
+  the current window has passed since the last renewal and none happened earlier that local day.
+  Entries with a fixed end never move. `folded.json` records how far the log was read; the log
+  itself is never rewritten.
 - **Guards.** Agent `write` and `edit` calls into the memory root, and `bash` commands that name
   it, are blocked. Entries are rejected if they contain secrets, invisible Unicode characters,
   injection patterns, or anything a loaded context file already says.
@@ -46,6 +52,7 @@ Run `npm install` in this directory first.
 | `/memory` | Counts per scope, entries ending within 7 days, unreadable files |
 | `/memory list [global\|project]` | Entries with status, end, and renewals |
 | `/memory show <slug>` | One entry with its evidence |
+| `/memory renew <slug>` | Renew one step now, or ask for a new end if the end is fixed |
 | `/memory forget <slug>` | Archive an entry |
 | `/memory restore <slug> [version]` | Bring an archived entry back |
 

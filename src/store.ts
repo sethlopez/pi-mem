@@ -30,10 +30,14 @@ export interface ArchivedEntry extends Entry {
 	version: string;
 }
 
-export interface ScopeEvent {
-	type: "seen";
-	slug: string;
-	at: string;
+export type ScopeEvent =
+	| { type: "seen"; slug: string; at: string }
+	/** The model cited an entry in a chat reply. Folded into frontmatter at the next fresh block. */
+	| { type: "cite"; slug: string; at: string; session: string; message: string };
+
+/** How far `events.jsonl` has been folded into entries, as a byte offset. */
+interface FoldState {
+	offset: number;
 }
 
 export class Store {
@@ -76,6 +80,53 @@ export class Store {
 
 	eventsPath(scope: Scope): string {
 		return join(this.scopeDir(scope), "events.jsonl");
+	}
+
+	foldPath(scope: Scope): string {
+		return join(this.scopeDir(scope), "folded.json");
+	}
+
+	/**
+	 * Complete events appended since the last fold, and the offset to save once they are applied.
+	 * `events.jsonl` is never rewritten: other sessions append to it. A torn last line waits for
+	 * the next fold. A log shorter than the saved offset was replaced by hand and is read again.
+	 */
+	async unfoldedEvents(scope: Scope): Promise<{ events: ScopeEvent[]; offset: number }> {
+		let offset = 0;
+		const saved = await readText(this.foldPath(scope));
+		if (saved !== undefined) {
+			try {
+				const n = Number((JSON.parse(saved) as Partial<FoldState>).offset);
+				if (Number.isInteger(n) && n >= 0) offset = n;
+			} catch {
+				// Unreadable: fold from the start. Renewals are rate-limited, so this is harmless.
+			}
+		}
+		let data: Buffer;
+		try {
+			data = await fs.readFile(this.eventsPath(scope));
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === "ENOENT") return { events: [], offset: 0 };
+			throw err;
+		}
+		if (offset > data.length) offset = 0;
+		const end = data.lastIndexOf(0x0a) + 1;
+		if (end <= offset) return { events: [], offset };
+		const events: ScopeEvent[] = [];
+		for (const line of data.subarray(offset, end).toString("utf8").split("\n")) {
+			if (!line.trim()) continue;
+			try {
+				events.push(JSON.parse(line) as ScopeEvent);
+			} catch {
+				// A line from a crashed writer.
+			}
+		}
+		return { events, offset: end };
+	}
+
+	async saveFoldOffset(scope: Scope, offset: number): Promise<void> {
+		const state: FoldState = { offset };
+		await atomicWrite(this.foldPath(scope), `${JSON.stringify(state)}\n`);
 	}
 
 	lockPath(scope: Scope): string {

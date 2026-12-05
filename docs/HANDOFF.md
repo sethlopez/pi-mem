@@ -1,12 +1,14 @@
 # Handoff: pi-mem
 
-Status as of 2026-12-04. Phase 1 of 5 is built and committed. This file covers the state of the
+Status as of 2026-12-04. Phases 1 and 2 of 5 are built and committed. This file covers the state of the
 work, what was learned about pi, the decisions made with the user, and the remaining phases.
 
 - Design: `docs/design-plan.md`, a copy of the user's plan. It is the source of truth except
   where this file records a decision.
 - Usage: `README.md`.
-- Verify: `npm run check`, which runs typecheck and every test. 43 tests pass.
+- Verify: `npm run check`, which runs typecheck and every test. 50 tests. The "under 50 ms with
+  200 entries" test is timing-sensitive and fails when the machine is heavily loaded (seen at
+  load average ~200, also without phase 2 code). Rerun it alone before suspecting a regression.
 
 ## Rules for whoever continues
 
@@ -93,12 +95,30 @@ These were tested in `test/e2e.test.ts` or in throwaway spikes.
 | `src/fsutil.ts` | Atomic writes, `O_EXCL` locks with stale-lock breaking, JSONL |
 | `test/harness.ts` | Real in-process pi sessions with the fake model |
 
+## Phase 2 as built
+
+- **Preamble** (`src/block.ts`) has the citation rule.
+- **Scan:** `turn_end` in `src/index.ts`, TUI only (print, json, rpc, and sub-agents log
+  nothing, per the design's mode table). `citedSlugs()` and `logCitations()` in `src/ops.ts`.
+  Slugs unknown to both active entries and the archive are dropped. Archived slugs are still
+  logged, for the review.
+- **Events:** `{type:"cite", slug, at, session, message}` in the entry's scope `events.jsonl`.
+- **Folding:** `foldCitations()` in `src/ops.ts`, called by `maintain()` under the scope lock
+  before the expiry step. `Store.unfoldedEvents()` reads from the byte offset in
+  `<scope>/folded.json` up to the last complete line, so a torn line waits. A log shorter than
+  the offset (replaced by hand) is read from the start. Each citation's time is its renewal
+  base. Pending entries are not renewed.
+- **Rate limit:** `mayRenew()` in `src/time.ts`. The half-window uses the window the renewal
+  would grant (`RENEWAL_WINDOWS_DAYS[renewals]`), measured from `lastRenewed`, else `created`.
+- **`/memory renew <slug>`:** `renewEntry()` in `src/ops.ts`. Adds a `manual` evidence item.
+- **Tests:** units for `mayRenew`, ops tests for folding (four citations in a day → one
+  renewal, log unchanged, torn lines, fixed entries), and the exit test in `test/e2e.test.ts`
+  (`citation` suite), which drives real sessions with an injected clock (`createHarness({ now })`).
+- **Not yet done:** `/memory off` (phase 4) so the scan has no off switch yet. `events.jsonl` and
+  `folded.json` are read whole on each fresh block; fine for now, revisit if logs get large.
+
 ## Phase 1 gaps
 
-Fix these before or alongside phase 2.
-
-- **Uncommitted edit:** `src/index.ts` has an edit that is not from the phase 1 session. It
-  makes `/memory show` print usage when no slug is given. Review it, then commit or drop it.
 - **Path-scoped entries:** they currently appear only as index lines, so their text is reachable
   only through `recall` until phase 3 adds delivery through tool results.
 - **Not yet checked in a real session:**
@@ -106,7 +126,6 @@ Fix these before or alongside phase 2.
   - real cache-read token numbers from Anthropic. The tests prove the requests are identical,
     which is what caching needs, but they do not measure cache hits.
 - **Missing pieces:**
-  - `events.jsonl` holds only `seen` events. Citation and renewal events come in phase 2.
   - Migrations: only format 1 exists. A newer `format.json` makes the store read-only.
   - `meta.json` is written, but `/memory relink` and the footer offer for it are phase 5.
   - `/memory off` and `/memory arm` are not built. Drop `arm` (decision 1).
@@ -115,7 +134,7 @@ Fix these before or alongside phase 2.
 
 ## Remaining phases
 
-### Phase 2: citation and renewal
+### Phase 2: citation and renewal (done, see "Phase 2 as built")
 
 - **Preamble:** add the citation rule. Cite an entry the model acts on as `[mem: <slug>]`, in
   chat replies only, never in code, commits, PR text, or tool arguments. The preamble is in

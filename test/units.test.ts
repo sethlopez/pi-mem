@@ -4,7 +4,7 @@ import { buildBlock, compareForBudget } from "../src/block.ts";
 import { type Entry, isValidSlug, parseEntry, serializeEntry, sha256, slugify, trimEvidence, updateEntryText } from "../src/entry.ts";
 import { type BranchEntry, INPUT_MARKER, markerHash, questionBefore, verifyQuote } from "../src/quote.ts";
 import { checkInjection, checkInvisible, checkSecrets, findInContextFiles } from "../src/safety.ts";
-import { parseUntil, renew } from "../src/time.ts";
+import { mayRenew, parseUntil, renew } from "../src/time.ts";
 
 const at = "2026-12-04T21:13:58.123Z";
 
@@ -75,6 +75,20 @@ describe("renewal", () => {
 		state = renew(state, base);
 		assert.equal(state.expires, undefined);
 		assert.equal(state.renewals, 5);
+	});
+	it("rate-limits to half the window and once per local day", () => {
+		const last = new Date(2026, 11, 1, 9, 0, 0);
+		const state = { expires: "2026-12-08T09:00:00Z", renewals: 0, lastRenewed: last.toISOString(), renewable: true };
+		assert.equal(mayRenew(state, new Date(2026, 11, 4, 20, 0, 0)), false, "3.5 days not passed");
+		assert.equal(mayRenew(state, new Date(2026, 11, 4, 22, 0, 0)), true);
+		// Second renewal: 14-day window needs 7 days.
+		const second = { ...state, renewals: 1, lastRenewed: new Date(2026, 11, 4, 22, 0, 0).toISOString() };
+		assert.equal(mayRenew(second, new Date(2026, 11, 10, 22, 0, 0)), false);
+		assert.equal(mayRenew(second, new Date(2026, 11, 12, 1, 0, 0)), true);
+		// Same local day never counts, even with a zero-length window passed.
+		assert.equal(mayRenew({ ...state, lastRenewed: new Date(2026, 11, 20, 0, 1).toISOString() }, new Date(2026, 11, 20, 23, 0)), false);
+		assert.equal(mayRenew({ ...state, renewable: false }, new Date(2027, 0, 1)), false);
+		assert.equal(mayRenew({ ...state, expires: undefined }, new Date(2027, 0, 1)), false);
 	});
 	it("never moves expires earlier", () => {
 		const s = renew({ expires: "2027-06-01T00:00:00Z", renewals: 0 }, base);
