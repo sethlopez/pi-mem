@@ -14,7 +14,7 @@ import { markerHash } from "../src/quote.ts";
 import { relink, relinkCandidate } from "../src/relink.ts";
 import { type AskModel, eligibleSessions, parseProposals, REVIEW_SYSTEM, reviewFeatures, reviewPrompt, reviewSystem, runReview, transcriptText, undoReview } from "../src/review.ts";
 import { findReviewModel, reachedThresholds, readSettings } from "../src/settings.ts";
-import { loadSession } from "../src/sessionfile.ts";
+import { loadSession, promptGrowth, sessionTokens } from "../src/sessionfile.ts";
 import { Store, writeMetaFile } from "../src/store.ts";
 
 const NOW = new Date("2026-12-05T10:00:00Z");
@@ -28,6 +28,7 @@ function writeSession(dir: string, id: string, items: Item[], opts: { counted?: 
 	const lines: string[] = [JSON.stringify({ type: "session", version: 3, id, timestamp: at, cwd: opts.cwd ?? "/p" })];
 	let parent: string | null = null;
 	let n = 0;
+	let replies = 0;
 	const push = (entry: Record<string, unknown>) => {
 		const eid = (entry.id as string | undefined) ?? `x${String(n++).padStart(7, "0")}`;
 		lines.push(JSON.stringify({ type: entry.type, id: eid, parentId: parent, timestamp: at, ...entry }));
@@ -36,7 +37,9 @@ function writeSession(dir: string, id: string, items: Item[], opts: { counted?: 
 	for (const [eid, role, text, typed = true] of items) {
 		if (role === "user" && typed) push({ type: "custom", customType: "pi-mem/input", data: { source: "interactive", hash: markerHash(text) } });
 		const content = role === "user" ? text : [{ type: "text", text }];
-		push({ type: "message", id: eid, message: { role, content, ...(role === "assistant" ? { usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0 } } : {}) } });
+		// Each reply's prompt is 100 tokens longer than the last: 100 tokens of growth per reply after the first.
+		const usage = role === "assistant" ? { usage: { input: 10, output: 20, cacheRead: 100 * replies++, cacheWrite: 100 } } : {};
+		push({ type: "message", id: eid, message: { role, content, ...usage } });
 	}
 	if (opts.counted) push({ type: "custom", customType: "pi-mem/counted", data: {} });
 	const file = join(dir, `${id}.jsonl`);
@@ -114,6 +117,23 @@ describe("settings and reminder", () => {
 		assert.deepEqual(reachedThresholds({ sessions: 4, flags: 9, tokens: 1 }, t), []);
 		assert.deepEqual(reachedThresholds({ sessions: 5, flags: 0, tokens: 600_000 }, t), ["5 unreviewed sessions", "600K session tokens"]);
 	});
+
+	it("counts conversation growth, not cache rewrites or the first prompt", () => {
+		// First reply: the baseline. Second: 500 new. Third: the cache expired, so the whole prompt is
+		// written again, but it grew only 300. Fourth: compaction shrank it. Fifth: 200 new.
+		const usages = [
+			{ input: 5, cacheRead: 0, cacheWrite: 20_000 },
+			{ input: 5, cacheRead: 20_000, cacheWrite: 500 },
+			{ input: 5, cacheRead: 0, cacheWrite: 20_800 },
+			{ input: 5, cacheRead: 0, cacheWrite: 4_000 },
+			undefined,
+			{ input: 5, cacheRead: 4_000, cacheWrite: 200 },
+		];
+		assert.equal(sessionTokens(usages), 1_000);
+		assert.equal(promptGrowth(undefined, usages[0]), 0);
+		assert.equal(promptGrowth(20_005, usages[1]), 500);
+		assert.equal(promptGrowth(20_505, undefined), 0);
+	});
 });
 
 describe("review input", () => {
@@ -140,7 +160,7 @@ describe("review input", () => {
 		const loaded = await loadSession(file);
 		assert.ok(loaded);
 		assert.equal(loaded.userMessages, 2);
-		assert.equal(loaded.tokens, 120);
+		assert.equal(loaded.tokens, 0);
 		const { text } = transcriptText(loaded.branch, 100_000);
 		assert.match(text, /\[user u1, typed\]\nfix the failing build/);
 		assert.match(text, /\[user u9, not typed by the user\]/);
@@ -198,7 +218,7 @@ describe("review run", () => {
 		assert.match(text, /via: review\n\s+session: s1\n\s+message: u2/);
 		assert.ok((await store.reviewed()).has("s1"));
 		assert.deepEqual(await store.openFlags(), []);
-		assert.deepEqual(await store.readCounters(), { sessions: 1, flags: 0, tokens: 760 });
+		assert.deepEqual(await store.readCounters(), { sessions: 1, flags: 0, tokens: 900 });
 		// A second run finds nothing to read.
 		const again = await runReview(store, reviewOpts(fakeAsk([])));
 		assert.equal(again.sessions.length, 0);
@@ -314,12 +334,12 @@ describe("undo and recovery", () => {
 		mkdirSync(store.entriesDir("project"), { recursive: true });
 		const pnpmOld = "---\nslug: use-pnpm\ncreated: 2026-11-20T00:00:00Z\nexpires: 2026-12-08T00:00:00Z\nrenewable: true\nrenewals: 0\nlastRenewed: 2026-11-20T00:00:00Z\nbodyHash: sha256:x\n---\n\n# my note\nUse pnpm.\n";
 		writeFileSync(store.entryPath("project", "use-pnpm"), pnpmOld);
-		listSession(store, { session: "s1", file: writeSession(sessions, "s1", [["u1", "user", "from now on, always run the linter before committing"], ["a1", "assistant", "ok"], ["u2", "user", "a"], ["u3", "user", "b"]], { counted: true, at: "2026-12-03T10:00:00.000Z" }) });
+		listSession(store, { session: "s1", file: writeSession(sessions, "s1", [["u1", "user", "from now on, always run the linter before committing"], ["a1", "assistant", "ok"], ["u2", "user", "a"], ["a2", "assistant", "ok"], ["u3", "user", "b"]], { counted: true, at: "2026-12-03T10:00:00.000Z" }) });
 		writeFileSync(store.countersPath(), JSON.stringify({ sessions: 1, flags: 0, tokens: 200 }));
 		const reply = JSON.stringify({ entries: [{ title: "Lint first", text: "Run the linter before committing.", quote: "from now on, always run the linter before committing" }], renewals: [{ slug: "use-pnpm" }] });
 		const r = await runReview(store, reviewOpts(fakeAsk([reply])));
 		assert.deepEqual(r.changes.map((c) => c.kind), ["entry", "renewal"]);
-		assert.deepEqual(await store.readCounters(), { sessions: 0, flags: 0, tokens: 80 });
+		assert.deepEqual(await store.readCounters(), { sessions: 0, flags: 0, tokens: 100 });
 
 		const undo = await undoReview(store, NOW);
 		assert.equal(undo.ok, true);
@@ -347,7 +367,7 @@ describe("undo and recovery", () => {
 	it("finishes a crashed run from its journal without a model call, and nothing applies twice", async () => {
 		const { store, sessions } = setup();
 		listSession(store, { session: "s1", file: writeSession(sessions, "s1", CHAT, { counted: true }) });
-		writeFileSync(store.countersPath(), JSON.stringify({ sessions: 1, flags: 0, tokens: 120 }));
+		writeFileSync(store.countersPath(), JSON.stringify({ sessions: 1, flags: 0, tokens: 100 }));
 		// A run that recorded its proposals, saved the entry, and died before marking the session reviewed.
 		const dir = join(store.reviewRunsDir(), "20261204T100000Z");
 		mkdirSync(dir, { recursive: true });

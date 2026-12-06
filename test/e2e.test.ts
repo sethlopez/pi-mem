@@ -521,8 +521,12 @@ describe("records, transcripts, and flags", () => {
 	it("counts a session once it has three user messages, and adds its tokens", async () => {
 		const h = await createHarness();
 		try {
-			for (const text of ["one", "two", "three", "four"]) await h.runtime.session.prompt(text);
-			const counters = JSON.parse(readFileSync(join(await projectDir(h), "counters.json"), "utf8"));
+			const path = join(await projectDir(h), "counters.json");
+			// Too short to review: no tokens yet, because the review would never take them off.
+			for (const text of ["one", "two"]) await h.runtime.session.prompt(text);
+			assert.equal(existsSync(path) ? JSON.parse(readFileSync(path, "utf8")).tokens : 0, 0);
+			for (const text of ["three", "four"]) await h.runtime.session.prompt(text);
+			const counters = JSON.parse(readFileSync(path, "utf8"));
 			assert.equal(counters.sessions, 1);
 			assert.ok(counters.tokens > 0);
 		} finally {

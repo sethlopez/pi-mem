@@ -20,7 +20,7 @@ export interface LoadedSession {
 	branch: BranchEntry[];
 	/** User messages on the active branch. */
 	userMessages: number;
-	/** Input, output, and cache writes of every assistant message in the file, as the counters add them. */
+	/** Conversation growth across every assistant message in the file, as the counters add it (see `promptGrowth`). */
 	tokens: number;
 	/** The newest entry's time on the branch. */
 	lastAt?: string;
@@ -32,7 +32,43 @@ interface RawLine extends Partial<BranchEntry> {
 	parentId?: string | null;
 	cwd?: string;
 	parentSession?: string;
-	message?: BranchEntry["message"] & { usage?: { input?: number; output?: number; cacheWrite?: number } };
+	message?: BranchEntry["message"] & { usage?: TokenUsage };
+}
+
+export interface TokenUsage {
+	input?: number;
+	cacheRead?: number;
+	cacheWrite?: number;
+}
+
+/** The whole prompt of one model call: uncached input, cache reads, and cache writes. */
+export function promptTokens(usage: TokenUsage | undefined): number {
+	return (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
+}
+
+/**
+ * How many tokens the conversation grew by at one assistant reply: its prompt minus the previous
+ * reply's prompt. The first reply's prompt (system prompt, tools, first message) is the baseline
+ * and adds nothing. A smaller prompt, after compaction or a branch switch, adds nothing. Cache
+ * expiry does not matter, because cached and uncached prompt tokens count the same.
+ */
+export function promptGrowth(previous: number | undefined, usage: TokenUsage | undefined): number {
+	const prompt = promptTokens(usage);
+	if (previous === undefined || prompt === 0) return 0;
+	return Math.max(0, prompt - previous);
+}
+
+/** The sum of `promptGrowth` over assistant usages in file order. Replies with no usage are skipped. */
+export function sessionTokens(usages: Iterable<TokenUsage | undefined>): number {
+	let previous: number | undefined;
+	let total = 0;
+	for (const usage of usages) {
+		const prompt = promptTokens(usage);
+		if (prompt === 0) continue;
+		total += promptGrowth(previous, usage);
+		previous = prompt;
+	}
+	return total;
 }
 
 /**
@@ -68,7 +104,7 @@ export async function loadSession(file: string): Promise<LoadedSession | undefin
 	const nodes = new Map<string, RawLine>();
 	let header: SessionHeader | undefined;
 	let leaf: string | undefined;
-	let tokens = 0;
+	const usages: TokenUsage[] = [];
 	const customTypes = new Set<string>();
 	const stream = createReadStream(file, { encoding: "utf8" });
 	const lines = createInterface({ input: stream, crlfDelay: Number.POSITIVE_INFINITY });
@@ -90,7 +126,7 @@ export async function loadSession(file: string): Promise<LoadedSession | undefin
 			if (raw.type === "custom" && raw.customType) customTypes.add(raw.customType);
 			leaf = raw.id;
 			const usage = raw.type === "message" && raw.message?.role === "assistant" ? raw.message.usage : undefined;
-			if (usage) tokens += (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheWrite ?? 0);
+			if (usage) usages.push(usage);
 		}
 	} catch {
 		return undefined;
@@ -109,5 +145,5 @@ export async function loadSession(file: string): Promise<LoadedSession | undefin
 	}
 	branch.reverse();
 	const userMessages = branch.filter((e) => e.type === "message" && e.message?.role === "user").length;
-	return { header, branch, userMessages, tokens, lastAt: branch.at(-1)?.timestamp, customTypes };
+	return { header, branch, userMessages, tokens: sessionTokens(usages), lastAt: branch.at(-1)?.timestamp, customTypes };
 }

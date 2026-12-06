@@ -61,7 +61,7 @@ export interface Counters {
 	/** Sessions with enough user messages to review, not yet reviewed. */
 	sessions: number;
 	flags: number;
-	/** New context tokens (input, cache writes, output) across those sessions. */
+	/** Conversation growth in tokens across those sessions (see `promptGrowth`). */
 	tokens: number;
 }
 

@@ -32,7 +32,7 @@ const SPECS: Record<SettingKey, Spec> = {
 	"review.autoAddEntries": { label: "Save review entries", about: "on: entries the review finds that the agent did not save are saved as active. off: they wait as pending in the digest for you to accept." },
 	"reminder.sessions": { label: "Remind after sessions", about: "Notify when this many sessions wait for /mem review.", choices: [2, 3, 5, 10, 20] },
 	"reminder.flags": { label: "Remind after flags", about: "Notify when this many flags wait for /mem review.", choices: [5, 10, 20, 50] },
-	"reminder.tokens": { label: "Remind after tokens", about: "Notify when unreviewed sessions add up to this many new tokens (cache reads not counted).", choices: [200_000, 500_000, 1_000_000, 2_000_000], format: tokens },
+	"reminder.tokens": { label: "Remind after tokens", about: "Notify when unreviewed sessions grow the conversation by this many tokens in total.", choices: [200_000, 500_000, 1_000_000, 2_000_000], format: tokens },
 	"review.tokenBudget": { label: "Review token budget", about: "Input tokens one /mem review run may spend. Sessions left over wait for the next run.", choices: [50_000, 100_000, 200_000, 500_000, 1_000_000], format: tokens },
 	"review.minMessages": { label: "Minimum user messages", about: "User messages a session needs before it counts and is reviewed.", choices: [2, 3, 5, 10] },
 	footer: { label: "Footer style", about: "How the footer status names its counts. labels: pi-mem: 3 sess · 1 flag · 2 pend. icons: pi-mem: ≡ 3  ⚑ 1  ⧗ 2. States such as read-only and off are always words, in parentheses: pi-mem(ro, off): ≡ 3.", choices: FOOTER_STYLES },

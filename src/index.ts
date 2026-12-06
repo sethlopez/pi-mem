@@ -27,6 +27,7 @@ import { skillDirs } from "./skills.ts";
 import { settingsLines, settingsMenu } from "./settingsmenu.ts";
 import { footerText } from "./footer.ts";
 import { type BranchEntry, INPUT_MARKER, type InputMarker, markerHash } from "./quote.ts";
+import { promptGrowth, promptTokens, sessionTokens, type TokenUsage } from "./sessionfile.ts";
 import { confirmDisplay } from "./confirm.ts";
 import { appendJsonLine } from "./fsutil.ts";
 import { renderDisplay } from "./render.ts";
@@ -97,6 +98,11 @@ function isOff(ctx: ExtensionContext): boolean {
 
 function hasEntry(ctx: ExtensionContext, customType: string): boolean {
 	return ctx.sessionManager.getEntries().some((e) => e.type === "custom" && e.customType === customType);
+}
+
+/** Usage of every assistant message in the session file, in file order, as `loadSession` reads it. */
+function assistantUsages(ctx: ExtensionContext): TokenUsage[] {
+	return ctx.sessionManager.getEntries().flatMap((e) => (e.type === "message" && e.message.role === "assistant" ? [e.message.usage] : []));
 }
 
 function userMessageCount(ctx: ExtensionContext): number {
@@ -171,6 +177,8 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 		/** Counter changes not yet written, because another session held the lock. */
 		let unsaved: Counters = { ...EMPTY_COUNTERS };
 		let counted = false;
+		/** The newest assistant reply's prompt tokens, to measure how much the next one grew. */
+		let lastPrompt: number | undefined;
 		let settings: Settings = readSettings(settingsPath);
 		/** The reminder shows once per session. */
 		let reminded = false;
@@ -310,6 +318,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			rebuildDelivered(ctx);
 			off = isOff(ctx);
 			counted = hasEntry(ctx, COUNTED_ENTRY);
+			lastPrompt = assistantUsages(ctx).map(promptTokens).filter((n) => n > 0).at(-1);
 			unsaved = { ...EMPTY_COUNTERS };
 			counters = await store.readCounters();
 			reminded = false;
@@ -370,13 +379,22 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			}
 		});
 
-		/** Counts this session once it has enough user messages, and adds the turn's new tokens. TUI only. */
-		async function updateCounters(ctx: ExtensionContext, usage: { input: number; output: number; cacheWrite: number } | undefined) {
+		/**
+		 * Counts this session once it has enough user messages, and adds how much the conversation grew.
+		 * Tokens wait until the session is counted, because the review only takes them off for counted
+		 * sessions; at that point the whole session so far is added. TUI only.
+		 */
+		async function updateCounters(ctx: ExtensionContext, usage: TokenUsage | undefined) {
 			if (!store.projectId || store.readOnlyFormat) return;
-			const delta: Partial<Counters> = { tokens: (usage?.input ?? 0) + (usage?.output ?? 0) + (usage?.cacheWrite ?? 0) };
-			if (!counted && userMessageCount(ctx) >= settings.review.minMessages) {
+			const growth = promptGrowth(lastPrompt, usage);
+			const prompt = promptTokens(usage);
+			if (prompt > 0) lastPrompt = prompt;
+			const delta: Partial<Counters> = {};
+			if (counted) delta.tokens = growth;
+			else if (userMessageCount(ctx) >= settings.review.minMessages) {
 				counted = true;
 				delta.sessions = 1;
+				delta.tokens = sessionTokens(assistantUsages(ctx));
 				pi.appendEntry(COUNTED_ENTRY, { at: now().toISOString() });
 			}
 			try {

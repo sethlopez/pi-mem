@@ -77,9 +77,12 @@ Run `npm install` in this directory first.
   The current session and sessions marked `/mem off` are skipped.
 - **Review bookkeeping.** Each session appends one line to the project's `sessions.jsonl` at
   start, marked `subagent` when headless. In the TUI, `counters.json` counts sessions with at
-  least 3 user messages, flags, and new tokens, updated at `turn_end` under a short lock. The
-  footer shows them. Once per session, crossing a threshold (5 sessions, 10 flags, or 500K
-  tokens) shows a notification.
+  least 3 user messages, flags, and conversation growth in tokens, updated at `turn_end` under a
+  short lock. Growth is each reply's prompt (input, cache reads, and cache writes) minus the
+  previous reply's, so cache expiry adds nothing and output counts once it is part of the next
+  prompt. A session's tokens are added when it is counted, so sessions too short to review add
+  none. The footer shows them. Once per session, crossing a threshold (5 sessions, 10 flags, or
+  500K tokens) shows a notification.
 - **Review.** `/mem review` reads unreviewed sessions oldest first, one model call each,
   outside the conversation, until its token budget is spent. Sub-agent sessions, sessions marked
   `/mem off`, the current session, and sessions under 3 user messages are skipped. The model
