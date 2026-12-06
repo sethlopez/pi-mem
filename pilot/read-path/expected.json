@@ -1,9 +1,0 @@
-{
-  "delivered": [
-    "integration-band"
-  ],
-  "notDelivered": [
-    "migration-style"
-  ],
-  "maxPerSlug": 1
-}

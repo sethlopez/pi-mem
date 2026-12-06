@@ -363,7 +363,7 @@ describe("test root flag", () => {
 		const { mkdtempSync } = await import("node:fs");
 		const { tmpdir } = await import("node:os");
 		const testRoot = mkdtempSync(join(tmpdir(), "pimem-testroot-"));
-		seed(join(testRoot, "global"), "from-test-root", "Seeded for the pilot.");
+		seed(join(testRoot, "global"), "from-test-root", "Seeded for the test root.");
 		process.env.PI_MEM_TEST_ROOT = testRoot;
 		try {
 			const without = await createHarness();

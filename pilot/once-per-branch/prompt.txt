@@ -1,1 +1,0 @@
-Read test/integration/db.test.ts, then use bash to run `cat test/integration/db.test.ts`, then read it once more. Report the line count.

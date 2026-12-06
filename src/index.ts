@@ -51,7 +51,7 @@ export const MIN_REVIEW_MESSAGES = 3;
 const STATUS_KEY = "pi-mem";
 /** How the model decides on an entry's reason. Shared by remember and revise. */
 const WHY_DESCRIPTION = "why: optional, one sentence on why the user wants this. Add it only when the reason is clear from the conversation; otherwise omit it. State the cause, not the rule again.";
-/** CLI flag that lets `PI_MEM_TEST_ROOT` move the memory root, for the pilot runner. */
+/** CLI flag that lets `PI_MEM_TEST_ROOT` move the memory root, for running pi against a throwaway root. */
 export const TEST_FLAG = "memory-test";
 export const TEST_ROOT_ENV = "PI_MEM_TEST_ROOT";
 
@@ -716,7 +716,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 				return { text, inputTokens: reply.usage.input + reply.usage.cacheRead + reply.usage.cacheWrite };
 			};
 			const small = model.contextWindow < MIN_REVIEW_CONTEXT;
-			// The design: print, json, and rpc only list what the review would do.
+			// Print, json, and rpc only list what the review would do.
 			const mode = ctx.mode !== "tui" ? "dry-run" : small || !settings.review.autoMaintain ? "propose-pending" : "apply";
 			const agentDir = getAgentDir();
 			const files = new Map<string, ReadonlyArray<{ path: string; content: string }>>();

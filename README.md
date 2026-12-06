@@ -3,14 +3,13 @@
 Private memory for pi, per project and global. It lives under `~/.pi/agent/memory/`, never
 inside a repository, and never changes the system prompt in the middle of a conversation.
 
-Phases 1 to 4 of the design plan are built: the store, the snapshot, the `remember`, `revise`,
-`forget`, `restore`, `recall`, `record`, and `flag` tools, the safety checks, the `/mem` commands,
-citation-driven renewal, path-scoped delivery through tool results, search over past session
-transcripts, and the review queue's bookkeeping. Of phase 5, the review engine is built: it saves
-missed entries, renews relied-on ones, merges duplicates, resolves contradictions, rewrites
-drift, trims over-budget scopes, finds met conditions, proposes promotions to the
-repository or to global memory, and notes procedures that could become private skills, with
-undo. So is the digest, which holds whatever needs you.
+It provides a store, a snapshot, the `remember`, `revise`, `forget`, `restore`, `recall`, `record`,
+and `flag` tools, safety checks, the `/mem` commands, citation-driven renewal, path-scoped
+delivery through tool results, search over past session transcripts, and a review queue. The
+review engine saves missed entries, renews relied-on ones, merges duplicates, resolves
+contradictions, rewrites drift, trims over-budget scopes, finds met conditions, proposes
+promotions to the repository or to global memory, and notes procedures that could become private
+skills, with undo. The digest holds whatever needs you.
 
 ## Install
 
@@ -135,14 +134,6 @@ Run `npm install` in this directory first.
   footer says `relink?` and `/mem relink <old-path>` moves the memory over.
 - **Headless sessions** (print, json, and sub-agents) get the block but cannot write. Their only
   write is their `sessions.jsonl` line.
-
-## Pilot
-
-`pilot/run.sh [--model <pattern>] [scenario...]` runs each scenario in `pilot/` once through
-`pi --mode json` with a fresh git repo and a fresh seeded memory root, then scores which entries
-arrived in tool results (`pilot/score.ts`). It checks delivery mechanics, not compliance. The
-default model is `omlx/Qwen3.8-27B-oQ4e-mtp`, so the omlx server must be running. The run passes
-`--memory-test`, the only way `PI_MEM_TEST_ROOT` is honored. Logs go to `pilot/out/`.
 
 ## Commands
 
