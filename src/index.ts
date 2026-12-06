@@ -457,7 +457,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			name: "remember",
 			label: "Remember",
 			description: [
-				"Save an instruction or preference to private memory. Use only when the user scopes it beyond the current task, such as \"from now on\", \"always\", \"in this repo\", or \"until Friday\". Do not use it for things that only matter now.",
+				"Save an instruction or preference to private memory. Use only when the user's own words scope it beyond the current task, such as \"from now on\", \"always\", \"in this repo\", or \"until Friday\". A request about this task (\"use a subagent to review this spec\"), a choice for this change, or how the user handled one situation is not a standing rule, however useful it seems later. Do not infer a rule from a pattern, and do not save your own lessons or project facts the user did not ask you to keep. When unsure, do not save it; use flag if it may matter.",
 				"quote: the user's exact words from one of their messages that ask for this. Copy one contiguous span, at most 500 characters, no ellipses.",
 				"scope: project (default) or global. Use global only when the user said it applies everywhere.",
 				"until: only what the user said: a duration (3d, 2w, 1m), a weekday (friday), a date (2026-12-18), or permanent when they said \"always\", \"from now on\", or \"until further notice\". Omit it otherwise; the entry then expires in 7 days unless it keeps being used.",
@@ -640,7 +640,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			name: "flag",
 			label: "Flag",
 			description:
-				"Mark something that might be worth remembering when you are unsure whether the user scoped it beyond the current task. The next /mem review reads the note with the conversation around it and decides. Saves nothing as memory and changes nothing now.",
+				"Mark something the user said that might be a standing rule when you are unsure whether they scoped it beyond the current task. The next /mem review reads the note with the conversation around it and decides. Not for ordinary task requests. Saves nothing as memory and changes nothing now.",
 			promptSnippet: "Note something possibly worth remembering, for the memory review",
 			parameters: Type.Object({
 				note: Type.String({ description: "What might be worth remembering, and why, in a sentence or two." }),
@@ -699,7 +699,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 			};
 			const small = model.contextWindow < MIN_REVIEW_CONTEXT;
 			// The design: print, json, and rpc only list what the review would do.
-			const mode = ctx.mode !== "tui" ? "dry-run" : small || !settings.review.autoApply ? "propose-pending" : "apply";
+			const mode = ctx.mode !== "tui" ? "dry-run" : small || !settings.review.autoMaintain ? "propose-pending" : "apply";
 			const agentDir = getAgentDir();
 			const files = new Map<string, ReadonlyArray<{ path: string; content: string }>>();
 			const abort = new AbortController();
@@ -710,6 +710,7 @@ export function createMemoryExtension(options: MemoryExtensionOptions = {}) {
 				current: ctx.sessionManager.getSessionId(),
 				minMessages: settings.review.minMessages,
 				tokenBudget: settings.review.tokenBudget,
+				holdEntries: !settings.review.autoAddEntries,
 				budgetBytes: settings.scopeBudgetBytes,
 				contextWindow: model.contextWindow,
 				contextFiles: (cwd) => {

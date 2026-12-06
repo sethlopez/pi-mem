@@ -16,7 +16,9 @@ export interface ReviewSettings {
 	/** `provider/model-id`. Unset: the session's current model. */
 	model?: string;
 	/** Apply private-tier changes without asking. When false, the review only proposes. */
-	autoApply: boolean;
+	autoMaintain: boolean;
+	/** Save the entries the review finds as active. Off: they wait as pending in the digest, even with `autoMaintain` on. */
+	autoAddEntries: boolean;
 	/** Input tokens one review run may spend. */
 	tokenBudget: number;
 	/** User messages a session needs before it counts and is reviewed. */
@@ -39,10 +41,10 @@ export const DEFAULT_SETTINGS: Settings = {
 	scopeBudgetBytes: DEFAULT_SCOPE_BUDGET_BYTES,
 	footer: "labels",
 	reminder: { sessions: 5, flags: 10, tokens: 500_000 },
-	review: { autoApply: true, tokenBudget: 200_000, minMessages: 3 },
+	review: { autoMaintain: true, autoAddEntries: false, tokenBudget: 200_000, minMessages: 3 },
 };
 
-/** A review model with a smaller context window only proposes, whatever `autoApply` says. */
+/** A review model with a smaller context window only proposes, whatever `autoMaintain` says. */
 export const MIN_REVIEW_CONTEXT = 64_000;
 
 function positive(value: unknown, fallback: number, min = 1): number {
@@ -54,7 +56,7 @@ interface RawMemorySettings {
 	scopeBudgetBytes?: unknown;
 	footer?: unknown;
 	reminder?: { sessions?: unknown; flags?: unknown; tokens?: unknown };
-	review?: { model?: unknown; autoApply?: unknown; tokenBudget?: unknown; minMessages?: unknown };
+	review?: { model?: unknown; autoMaintain?: unknown; autoAddEntries?: unknown; tokenBudget?: unknown; minMessages?: unknown };
 }
 
 export function readSettings(path: string): Settings {
@@ -76,7 +78,8 @@ export function readSettings(path: string): Settings {
 		},
 		review: {
 			...(model ? { model } : {}),
-			autoApply: raw.review?.autoApply !== false,
+			autoMaintain: raw.review?.autoMaintain !== false,
+			autoAddEntries: raw.review?.autoAddEntries === true,
 			tokenBudget: positive(raw.review?.tokenBudget, d.review.tokenBudget, 1000),
 			minMessages: positive(raw.review?.minMessages, d.review.minMessages),
 		},

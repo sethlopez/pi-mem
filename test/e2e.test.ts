@@ -645,6 +645,7 @@ describe("review", () => {
 	it("reminds at the threshold, finds the missed entry across five sessions, shows its evidence, and undo restores every file", async () => {
 		const h = await createHarness();
 		try {
+			writeFileSync(join(h.dir, "agent", "settings.json"), JSON.stringify({ "sethlopez/pi-mem": { review: { autoAddEntries: true } } }));
 			await fiveSessions(h);
 			assert.ok(h.notices.some((n) => /Memory review due: 5 unreviewed sessions/.test(n)), h.notices.join("\n"));
 			const proj = await projectDir(h);
@@ -677,10 +678,10 @@ describe("review", () => {
 		}
 	});
 
-	it("with autoApply off, the review ends in the digest, which shows each item's evidence and applies the selection", async () => {
+	it("with autoMaintain off, the review ends in the digest, which shows each item's evidence and applies the selection", async () => {
 		const h = await createHarness();
 		try {
-			writeFileSync(join(h.dir, "agent", "settings.json"), JSON.stringify({ "sethlopez/pi-mem": { review: { autoApply: false } } }));
+			writeFileSync(join(h.dir, "agent", "settings.json"), JSON.stringify({ "sethlopez/pi-mem": { review: { autoMaintain: false } } }));
 			await fiveSessions(h);
 			const proj = await projectDir(h);
 			h.respond(...Array.from({ length: 5 }, () => reviewer));
@@ -715,6 +716,7 @@ describe("review", () => {
 	it("a merge that would drop a hand-written entry waits in the digest with both entries' evidence", async () => {
 		const h = await createHarness();
 		try {
+			writeFileSync(join(h.dir, "agent", "settings.json"), JSON.stringify({ "sethlopez/pi-mem": { review: { autoAddEntries: true } } }));
 			await fiveSessions(h);
 			const proj = await projectDir(h);
 			// Not a close match of the saved rule's words, so the review saves the rule and proposes the merge.
@@ -764,7 +766,7 @@ describe("review", () => {
 			assert.equal(existsSync(join(proj, "entries", "format-before-commit.md")), false);
 			assert.equal(existsSync(join(proj, "reviews.json")), false);
 			assert.match(out.join(""), /proposals only/);
-			assert.match(out.join(""), /\+ saved project format-before-commit/);
+			assert.match(out.join(""), /\? held for you project format-before-commit/);
 		} finally {
 			await h.dispose();
 		}

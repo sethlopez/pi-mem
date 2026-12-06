@@ -85,14 +85,15 @@ describe("settings and reminder", () => {
 	it("reads the memory key, with defaults for anything missing or invalid", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pimem-set-"));
 		const path = join(dir, "settings.json");
-		writeFileSync(path, JSON.stringify({ "sethlopez/pi-mem": { reminder: { sessions: 3, flags: "x" }, review: { model: "anthropic/claude-haiku", autoApply: false, minMessages: 5 } } }));
+		writeFileSync(path, JSON.stringify({ "sethlopez/pi-mem": { reminder: { sessions: 3, flags: "x" }, review: { model: "anthropic/claude-haiku", autoMaintain: false, minMessages: 5 } } }));
 		const s = readSettings(path);
 		assert.equal(s.reminder.sessions, 3);
 		assert.equal(s.reminder.flags, 10);
 		assert.equal(s.review.model, "anthropic/claude-haiku");
-		assert.equal(s.review.autoApply, false);
+		assert.equal(s.review.autoMaintain, false);
 		assert.equal(s.review.minMessages, 5);
-		assert.equal(readSettings(join(dir, "missing.json")).review.autoApply, true);
+		assert.equal(readSettings(join(dir, "missing.json")).review.autoMaintain, true);
+		assert.equal(readSettings(join(dir, "missing.json")).review.autoAddEntries, false);
 	});
 
 	it("finds the review model by exact ID, or by an ID without its date suffix", () => {
@@ -239,7 +240,7 @@ describe("review run", () => {
 		assert.equal(entry?.expires, "2026-12-10T10:00:00Z");
 	});
 
-	it("proposes without changing anything in dry-run mode, and holds everything as pending without autoApply", async () => {
+	it("proposes without changing anything in dry-run mode, and holds everything as pending without autoMaintain", async () => {
 		const { store, sessions } = setup();
 		listSession(store, { session: "s1", file: writeSession(sessions, "s1", CHAT) });
 		const dry = await runReview(store, reviewOpts(fakeAsk([PNPM]), { mode: "dry-run" }));
@@ -251,6 +252,16 @@ describe("review run", () => {
 		const held = await runReview(store, reviewOpts(fakeAsk([PNPM]), { mode: "propose-pending" }));
 		assert.deepEqual(held.changes.map((c) => c.kind), ["pending"]);
 		assert.match(readFileSync(store.entryPath("project", "use-pnpm"), "utf8"), /status: pending/);
+	});
+
+	it("holds new entries as pending in apply mode when autoAddEntries is off", async () => {
+		const { store, sessions } = setup();
+		listSession(store, { session: "s1", file: writeSession(sessions, "s1", CHAT) });
+		const r = await runReview(store, reviewOpts(fakeAsk([PNPM]), { holdEntries: true }));
+		assert.deepEqual(r.changes.map((c) => c.kind), ["pending"]);
+		const text = readFileSync(store.entryPath("project", "use-pnpm"), "utf8");
+		assert.match(text, /status: pending/);
+		assert.match(text, /review\.autoAddEntries is off/);
 	});
 
 	it("stops at the token budget and leaves the rest for the next run", async () => {
@@ -390,7 +401,7 @@ describe("digest", () => {
 
 	it("lists pending entries, changed evidence, held renewals, and entries ending soon, each with its evidence", async () => {
 		const { store } = await fixture();
-		// A review with autoApply off holds a renewal for the digest.
+		// A review with autoMaintain off holds a renewal for the digest.
 		writeFileSync(store.entryPath("project", "use-pnpm"), "---\nslug: use-pnpm\ncreated: 2026-11-20T00:00:00Z\nexpires: 2026-12-30T00:00:00Z\nrenewable: true\nrenewals: 0\nlastRenewed: 2026-11-20T00:00:00Z\nbodyHash: sha256:x\n---\n\nUse pnpm.\n");
 		listSession(store, { session: "s2", file: writeSession(join(store.root, "sessions"), "s2", CHAT, { at: "2026-12-03T10:00:00.000Z" }), started: "2026-12-03T00:00:00Z" });
 		writeFileSync(store.reviewsPath(), store.reviewsText(new Map([["s1", { at: NOW.toISOString() }]])));
@@ -498,7 +509,7 @@ describe("review changes", () => {
 		assert.match(none, /- entries:/);
 		assert.match(none, /- skills:/);
 		for (const k of ["renewals", "merges", "contradictions", "drift", "trims", "conditions", "promotions", "global"]) assert.doesNotMatch(none, new RegExp(`- ${k}:`), k);
-		assert.ok(none.length < 2_000, `${none.length} characters`);
+		assert.ok(none.length < 2_300, `${none.length} characters`);
 		for (const k of ["renewals", "merges", "contradictions", "drift", "trims", "conditions", "promotions", "global"]) assert.match(REVIEW_SYSTEM, new RegExp(`- ${k}:`), k);
 		const prompt = reviewPrompt({ entries: [], branch: [], flags: [], contextFiles: [], maxChars: 10_000 });
 		assert.doesNotMatch(prompt, /Skills|Flags|Context files/);
@@ -606,7 +617,7 @@ describe("review changes", () => {
 		assert.equal(archived?.evidence.at(-1)?.quote, "the fixture is fixed now");
 	});
 
-	it("without autoApply every change waits in the digest, which shows each entry's evidence and applies it", async () => {
+	it("without autoMaintain every change waits in the digest, which shows each entry's evidence and applies it", async () => {
 		const { store, sessions } = setup();
 		put(store, "use-pnpm", "Use pnpm.", { quote: "use pnpm" });
 		put(store, "pnpm-only", "Only pnpm.", { quote: "only pnpm", session: "s7" });
@@ -682,7 +693,7 @@ describe("review changes", () => {
 		assert.equal(readFileSync(store.entryPath("project", "use-pnpm"), "utf8"), before);
 	});
 
-	it("without autoApply a reason waits in the digest; it goes stale once the entry has one", async () => {
+	it("without autoMaintain a reason waits in the digest; it goes stale once the entry has one", async () => {
 		const { store, sessions } = setup();
 		put(store, "use-pnpm", "Use pnpm.", { quote: "use pnpm" });
 		put(store, "tabs", "Indent with tabs.", { quote: "indent with tabs" });

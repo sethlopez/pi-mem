@@ -71,7 +71,7 @@ export function reviewDisplay(result: ReviewResult, store: Store, model: string,
 	const short = result.sessions.filter((s) => s.skipped).length;
 	if (short > 0) notes.push(`${short} ${short === 1 ? "session" : "sessions"} too short or unreadable, not reviewed`);
 	if (result.mode === "dry-run") notes.push("proposals only: nothing was changed (the review applies changes only in the interactive TUI)");
-	else if (result.mode === "propose-pending") notes.push(small ? `${model} has a context window under 64K tokens, so new entries wait as pending and renewals are not applied` : "review.autoApply is off: new entries wait as pending and renewals are not applied");
+	else if (result.mode === "propose-pending") notes.push(small ? `${model} has a context window under 64K tokens, so new entries wait as pending and renewals are not applied` : "review.autoMaintain is off: new entries wait as pending and renewals and changes wait in the digest");
 	if (result.stoppedBy === "budget") notes.push(`stopped at the review token budget; ${result.remaining} ${result.remaining === 1 ? "session remains" : "sessions remain"} for the next run`);
 	else if (result.stoppedBy === "model") notes.push(`stopped: the review model could not be reached (${oneLine(result.modelError ?? "", 160)}). Nothing was changed for the ${result.remaining} remaining ${result.remaining === 1 ? "session" : "sessions"}; run /mem review again once the model is available`);
 	else if (result.stoppedBy === "aborted") notes.push(`cancelled; ${result.remaining} ${result.remaining === 1 ? "session remains" : "sessions remain"}`);

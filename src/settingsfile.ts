@@ -8,10 +8,10 @@
 import { promises as fs } from "node:fs";
 import { DEFAULT_SETTINGS, SETTINGS_KEY } from "./settings.ts";
 
-/** A setting by its path under `sethlopez/pi-mem`, such as `review.autoApply`. */
-export type SettingKey = "scopeBudgetBytes" | "footer" | "reminder.sessions" | "reminder.flags" | "reminder.tokens" | "review.model" | "review.autoApply" | "review.tokenBudget" | "review.minMessages";
+/** A setting by its path under `sethlopez/pi-mem`, such as `review.autoMaintain`. */
+export type SettingKey = "scopeBudgetBytes" | "footer" | "reminder.sessions" | "reminder.flags" | "reminder.tokens" | "review.model" | "review.autoMaintain" | "review.autoAddEntries" | "review.tokenBudget" | "review.minMessages";
 
-export const SETTING_KEYS: SettingKey[] = ["review.model", "review.autoApply", "reminder.sessions", "reminder.flags", "reminder.tokens", "review.tokenBudget", "review.minMessages", "scopeBudgetBytes", "footer"];
+export const SETTING_KEYS: SettingKey[] = ["review.model", "review.autoMaintain", "review.autoAddEntries", "reminder.sessions", "reminder.flags", "reminder.tokens", "review.tokenBudget", "review.minMessages", "scopeBudgetBytes", "footer"];
 
 /** The built-in value, or undefined when the default is "unset" (`review.model`). */
 export function defaultValue(key: SettingKey): string | number | boolean | undefined {
@@ -29,8 +29,10 @@ export function defaultValue(key: SettingKey): string | number | boolean | undef
 			return d.reminder.tokens;
 		case "review.model":
 			return undefined;
-		case "review.autoApply":
-			return d.review.autoApply;
+		case "review.autoMaintain":
+			return d.review.autoMaintain;
+		case "review.autoAddEntries":
+			return d.review.autoAddEntries;
 		case "review.tokenBudget":
 			return d.review.tokenBudget;
 		case "review.minMessages":

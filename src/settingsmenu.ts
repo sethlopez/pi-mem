@@ -28,7 +28,8 @@ const bytes = (n: number) => (n >= 1024 ? `${n / 1024} KB` : `${n} B`);
 
 const SPECS: Record<SettingKey, Spec> = {
 	"review.model": { label: "Review model", about: "The model /mem review calls. Unset, the review uses the session's current model." },
-	"review.autoApply": { label: "Apply review changes", about: `on: the review saves new entries, renewals, and safe changes itself. off: everything waits in the digest. A model with under ${MIN_REVIEW_CONTEXT / 1000}K context only proposes either way.` },
+	"review.autoMaintain": { label: "Maintain entries", about: `on: the review renews entries and applies merges, contradictions, drift fixes, trims, and reasons itself, except to entries you wrote or edited by hand. off: all of it waits in the digest, and so do new entries. A model with under ${MIN_REVIEW_CONTEXT / 1000}K context only proposes either way.` },
+	"review.autoAddEntries": { label: "Save review entries", about: "on: entries the review finds that the agent did not save are saved as active. off: they wait as pending in the digest for you to accept." },
 	"reminder.sessions": { label: "Remind after sessions", about: "Notify when this many sessions wait for /mem review.", choices: [2, 3, 5, 10, 20] },
 	"reminder.flags": { label: "Remind after flags", about: "Notify when this many flags wait for /mem review.", choices: [5, 10, 20, 50] },
 	"reminder.tokens": { label: "Remind after tokens", about: "Notify when unreviewed sessions add up to this many new tokens (cache reads not counted).", choices: [200_000, 500_000, 1_000_000, 2_000_000], format: tokens },
@@ -143,7 +144,7 @@ export async function settingsMenu(ctx: ExtensionContext, path: string): Promise
 			const current = set.has(key) ? set.get(key) : defaultValue(key);
 			const item: SettingItem = { id: key, label: marked(key, set.has(key)), currentValue: label(key, current), description: description(key, set.has(key)) };
 			const map = new Map<string, string | number | boolean | undefined>();
-			if (key === "review.autoApply") {
+			if (key === "review.autoMaintain" || key === "review.autoAddEntries") {
 				for (const v of [true, false]) map.set(label(key, v), v);
 			} else if (key === "review.model") {
 				const model = typeof current === "string" ? current : "";

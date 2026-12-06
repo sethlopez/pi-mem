@@ -85,7 +85,8 @@ Run `npm install` in this directory first.
   `/mem off`, the current session, and sessions under 3 user messages are skipped. The model
   sees the active branch (tool output cut to excerpts), which user messages were typed, the
   session's flags, the existing entries, and the context files. It proposes entries the user
-  scoped beyond a task, and renewals for entries the session relied on. Every proposed entry goes
+  explicitly scoped beyond a task that the agent did not save itself (a backstop, not a source of new rules;
+  they wait as pending unless `autoAddEntries` is on), and renewals for entries the session relied on. Every proposed entry goes
   through the same checks as `remember`, including the quote. Renewals are rate-limited from the
   session's date, at most one per entry per run. It also proposes changes to existing entries:
   merging duplicates (evidence and the longest end are kept), archiving the older side of a
@@ -93,7 +94,7 @@ Run `npm install` in this directory first.
   (drift), archiving low-value entries when a scope is over its prompt budget (trims), and
   archiving an entry whose `until` condition a typed message says is met (with that quote as
   evidence), and adding a reason to an entry that has none when the session makes it clear.
-  These apply automatically unless they would drop or rewrite an entry you wrote or edited by hand, or `autoApply` is off; then they wait in the digest. Met conditions always wait.
+  These apply automatically unless they would drop or rewrite an entry you wrote or edited by hand, or `autoMaintain` is off; then they wait in the digest. Met conditions always wait.
   It can also propose promoting a project entry: into `AGENTS.md` or a markdown file under
   `docs/` when you said it belongs in the repository's instructions, or to global memory when you
   said it applies everywhere. Promotions always wait in the digest. Removed entries go to the
@@ -174,7 +175,8 @@ uses, and in place, so a symlinked settings file stays a symlink. The defaults:
     "reminder": { "sessions": 5, "flags": 10, "tokens": 500000 },
     "review": {
       "model": "anthropic/claude-haiku-4-5", // unset: the current model
-      "autoApply": true,      // false: new entries wait as pending, renewals and changes wait in the digest
+      "autoMaintain": true,      // renewals, merges, contradictions, drift, trims, reasons; false: they wait in the digest
+      "autoAddEntries": false,   // true: entries the review finds are saved active instead of pending
       "tokenBudget": 200000,  // input tokens per run
       "minMessages": 3        // user messages before a session counts and is reviewed
     }
@@ -182,7 +184,7 @@ uses, and in place, so a symlinked settings file stays a symlink. The defaults:
 }
 ```
 
-A review model with a context window under 64K tokens only proposes, whatever `autoApply` says.
+A review model with a context window under 64K tokens only proposes, whatever `autoMaintain` says.
 
 ## Development
 

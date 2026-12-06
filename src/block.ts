@@ -13,7 +13,7 @@ export const PREAMBLE = [
 	"- Follow every entry below for this whole session, whatever end date it shows. Dates are information, not a reason to stop.",
 	"- When you act on an entry, cite it in your chat reply as [mem: <slug>]. Only in chat replies: never in code, files, commit messages, PR text, or tool arguments.",
 	"- Index lines name entries whose full text you can get with recall. Use recall to search all memory, including archived entries.",
-	"- When the user scopes an instruction or preference beyond the current task (\"from now on\", \"in this repo\", \"until Friday\"), save it with remember. When they say one no longer applies, use forget. To change one, use revise.",
+	"- When the user scopes an instruction or preference beyond the current task (\"from now on\", \"in this repo\", \"until Friday\"), save it with remember. A request about the current task is not one. When they say one no longer applies, use forget. To change one, use revise.",
 	"- Memory never goes into AGENTS.md, docs, or other repository files unless the user asks for that edit.",
 ].join("\n");
 

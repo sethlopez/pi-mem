@@ -16,15 +16,15 @@ describe("settings file", () => {
 	it("writes one memory key, keeps every other key, and resetting removes the key and empty groups", async () => {
 		const path = join(dir(), "settings.json");
 		writeFileSync(path, `${JSON.stringify({ theme: "dark", packages: ["a"], "sethlopez/pi-mem": { review: { model: "x/y" } } }, null, 2)}\n`);
-		await writeMemorySetting(path, "review.autoApply", false);
+		await writeMemorySetting(path, "review.autoMaintain", false);
 		await writeMemorySetting(path, "reminder.sessions", 2);
 		let json = JSON.parse(readFileSync(path, "utf8"));
-		assert.deepEqual(json, { theme: "dark", packages: ["a"], "sethlopez/pi-mem": { review: { model: "x/y", autoApply: false }, reminder: { sessions: 2 } } });
-		assert.equal(readSettings(path).review.autoApply, false);
-		assert.deepEqual([...(await readMemoryOverrides(path)).keys()].sort(), ["reminder.sessions", "review.autoApply", "review.model"]);
+		assert.deepEqual(json, { theme: "dark", packages: ["a"], "sethlopez/pi-mem": { review: { model: "x/y", autoMaintain: false }, reminder: { sessions: 2 } } });
+		assert.equal(readSettings(path).review.autoMaintain, false);
+		assert.deepEqual([...(await readMemoryOverrides(path)).keys()].sort(), ["reminder.sessions", "review.autoMaintain", "review.model"]);
 
 		await writeMemorySetting(path, "reminder.sessions", undefined);
-		await writeMemorySetting(path, "review.autoApply", undefined);
+		await writeMemorySetting(path, "review.autoMaintain", undefined);
 		await writeMemorySetting(path, "review.model", undefined);
 		json = JSON.parse(readFileSync(path, "utf8"));
 		assert.deepEqual(json, { theme: "dark", packages: ["a"] });
@@ -60,21 +60,21 @@ describe("/mem settings", () => {
 		try {
 			const path = join(h.dir, "agent", "settings.json");
 			writeFileSync(path, `${JSON.stringify({ theme: "dark" }, null, 2)}\n`);
-			// Row 2 is "Apply review changes": enter turns it off, escape closes.
+			// Row 2 is "Maintain entries": enter turns it off, escape closes.
 			h.customKeys.push([DOWN, "\r", "\u001b"]);
 			await h.runtime.session.prompt("/mem settings");
 			const menu = h.confirms.at(-1)?.message ?? "";
 			assert.match(menu, /memory settings/);
 			assert.match(menu, /Review model\s+current model \(default\)/);
 			assert.match(menu, /Remind after sessions\s+5 \(default\)/);
-			assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { theme: "dark", "sethlopez/pi-mem": { review: { autoApply: false } } });
+			assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { theme: "dark", "sethlopez/pi-mem": { review: { autoMaintain: false } } });
 			const shown = h.runtime.session.sessionManager.getEntries().filter((e) => e.type === "custom" && e.customType === "pi-mem/display");
 			assert.match((shown.at(-1) as { data: { headline: string } }).data.headline, /memory settings · 1 changed/);
 
 			// Back to the default: the key goes, not "true".
 			h.customKeys.push([DOWN, "\r", "\u001b"]);
 			await h.runtime.session.prompt("/mem settings");
-			assert.match(h.confirms.at(-1)?.message ?? "", /Apply review changes\s+off/);
+			assert.match(h.confirms.at(-1)?.message ?? "", /Maintain entries\s+off/);
 			assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { theme: "dark" });
 
 			// Escape alone changes nothing.
